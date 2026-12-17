@@ -65,7 +65,7 @@ Detecta la cola (clasificatoria, normal, ARAM, URF o Nexus Blitz) y la posición
 | RAM privada con la ventana abierta | **12,7 MB** | 1.876 MB | ~148× menos |
 | Procesos | **1** (2 con la ventana) | 32–42 | |
 | CPU media en reposo | **0 %** | 0,83 % (picos 12,5 %) | |
-| Disco | **4,9 MB** | 446 MB de programa + 2,3 GB de datos | ~577× menos |
+| Disco | **5,1 MB** | 446 MB de programa + 2,3 GB de datos | ~555× menos |
 | Hasta que aparece la ventana | **0,04 s** | ~1,0 s | |
 
 <details>
@@ -86,6 +86,8 @@ Son medidas de un solo equipo y orientativas. U.GG ofrece más funciones (overla
 - Los overlays son ventanas en capas de Win32 dibujadas con GDI.
 
 ## Instalación
+
+**Requisitos:** Windows 10 u 11 de 64 bits y League of Legends. No hace falta instalar nada más: es un único `.exe` sin dependencias. No usa .NET, Electron, navegador ni Visual C++ Redistributable, porque el runtime de C va incluido y el resto son DLL de Windows.
 
 1. Descarga `bronzeplanner.exe` de la [última release](https://github.com/AndoniRueda/BronzePlanner/releases/latest) o compílalo (ver abajo).
    El ejecutable no está firmado, así que Windows SmartScreen puede avisar la primera vez: «Más información» → «Ejecutar de todas formas». Puedes comprobar el SHA-256 que figura en la release.
