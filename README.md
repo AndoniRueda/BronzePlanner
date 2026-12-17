@@ -6,6 +6,7 @@
 
 **Builds de OP.GG importadas solas y overlays en partida para League of Legends, en un único ejecutable de 5 MB que usa 2 MB de RAM.**
 
+[![Release](https://img.shields.io/github/v/release/AndoniRueda/BronzePlanner?color=d68c42&label=release)](https://github.com/AndoniRueda/BronzePlanner/releases/latest)
 [![CI](https://github.com/AndoniRueda/BronzePlanner/actions/workflows/ci.yml/badge.svg)](https://github.com/AndoniRueda/BronzePlanner/actions/workflows/ci.yml)
 [![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-d68c42.svg)](LICENSE)
 ![Plataforma](https://img.shields.io/badge/plataforma-Windows%2010%2F11-0c0f14.svg)
@@ -86,7 +87,8 @@ Son medidas de un solo equipo y orientativas. U.GG ofrece más funciones (overla
 
 ## Instalación
 
-1. Descarga `bronzeplanner.exe` de la última [ejecución de CI](https://github.com/AndoniRueda/BronzePlanner/actions/workflows/ci.yml) o compílalo (ver abajo).
+1. Descarga `bronzeplanner.exe` de la [última release](https://github.com/AndoniRueda/BronzePlanner/releases/latest) o compílalo (ver abajo).
+   El ejecutable no está firmado, así que Windows SmartScreen puede avisar la primera vez: «Más información» → «Ejecutar de todas formas». Puedes comprobar el SHA-256 que figura en la release.
 2. Ejecuta:
    ```powershell
    .\bronzeplanner.exe install
