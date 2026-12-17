@@ -1,0 +1,4 @@
+# Enlaza el runtime de C de Microsoft dentro del .exe: así no hace falta tener instalado el
+# Visual C++ Redistributable (vcruntime140.dll) en el equipo donde se ejecuta.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
