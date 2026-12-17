@@ -251,6 +251,9 @@ struct App {
     /// Fuentes de Windows para nombres en coreano / japonés / chino, cargadas solo si hacen falta.
     fonts: egui::FontDefinitions,
     fonts_loaded: HashSet<&'static str>,
+    /// Resultado de "Buscar ahora" (actualizaciones) y aviso de versión recién instalada.
+    update_status: Arc<std::sync::Mutex<String>>,
+    updated_notice: Option<String>,
 }
 
 /// ¿Necesita este carácter la fuente de respaldo?
@@ -337,6 +340,8 @@ impl App {
             detail_cols: Vec::new(),
             fonts: egui::FontDefinitions::default(),
             fonts_loaded: HashSet::new(),
+            update_status: Default::default(),
+            updated_notice: crate::update::take_updated().map(|u| format!("Actualizado a la v{} (tenías la v{}).", u.to, u.from)),
         }
     }
 
@@ -452,6 +457,19 @@ impl egui_software_backend::App for App {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(Margin::same(10))).show_inside(ui, |ui| {
             ui.painter().hline(ui.max_rect().x_range(), ui.max_rect().top() - 10.0, Stroke::new(1.0_f32, BORDER));
+            if let Some(notice) = self.updated_notice.clone() {
+                egui::Frame::NONE.fill(BRONZE_SOFT).corner_radius(6).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(notice).color(TEXT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Cerrar").clicked() {
+                                self.updated_notice = None;
+                            }
+                        });
+                    });
+                });
+                ui.add_space(8.0);
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
                 Tab::Build => self.build_tab(ui, &s),
                 Tab::Game => self.game_tab(ui, &s),
@@ -800,6 +818,17 @@ impl App {
                 "Oro frente al rival (con TAB)",
                 "Diferencia del valor de los objetos de cada jugador frente al que tiene enfrente en el marcador.",
             );
+            if self.cfg.gold_overlay {
+                ui.horizontal(|ui| {
+                    ui.add_space(42.0);
+                    toggle(
+                        ui,
+                        &mut self.cfg.gold_in_ranked,
+                        "También en clasificatorias",
+                        "Desactivado por defecto: en clasificatorias no se muestra la diferencia de oro, por prudencia con las normas de Riot. Actívalo bajo tu responsabilidad.",
+                    );
+                });
+            }
             toggle(
                 ui,
                 &mut self.cfg.cs_overlay,
@@ -835,6 +864,42 @@ impl App {
                     let _ = crate::benchmark::refresh();
                 });
             }
+        });
+
+        card(ui, "Actualizaciones", |ui| {
+            toggle(
+                ui,
+                &mut self.cfg.auto_update,
+                "Actualizar automáticamente",
+                "Busca versiones nuevas en GitHub al arrancar y una vez al día. Solo instala las firmadas por el autor, y nunca durante la selección de campeón ni en partida.",
+            );
+            ui.horizontal(|ui| {
+                if ui.small_button("Buscar ahora").clicked() {
+                    let status = self.update_status.clone();
+                    let ctx = ui.ctx().clone();
+                    *status.lock().unwrap() = "Buscando…".into();
+                    std::thread::spawn(move || {
+                        let text = match crate::update::check_and_download() {
+                            Ok(crate::update::Check::UpToDate(v)) => format!("Tienes la última versión (v{v})."),
+                            Ok(crate::update::Check::Ready(v)) => {
+                                format!("v{v} descargada y verificada. Se instalará al cerrar esta ventana (nunca en partida).")
+                            }
+                            Err(e) => format!("No se pudo comprobar: {e}"),
+                        };
+                        *status.lock().unwrap() = text;
+                        ctx.request_repaint();
+                    });
+                }
+                let status = self.update_status.lock().unwrap().clone();
+                let text = if !status.is_empty() {
+                    status
+                } else if let Some(v) = crate::update::pending_version() {
+                    format!("v{v} descargada. Se instalará al cerrar esta ventana (nunca en partida).")
+                } else {
+                    format!("Versión actual: v{}", crate::update::CURRENT)
+                };
+                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(DIM)).wrap());
+            });
         });
 
         if self.cfg != before {

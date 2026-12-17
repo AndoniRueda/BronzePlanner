@@ -28,7 +28,7 @@ Al bloquear campeón, bronzePlanner importa la build más jugada de OP.GG al cli
 | **Objetos** | Añade un set en la tienda con iniciales, núcleo y opciones para el 4.º, 5.º y 6.º objeto. |
 | **Hechizos** | Pone los de OP.GG, con Destello en la tecla que elijas (D o F). |
 | **Habilidades** | Un brillo bronce pulsante sobre la flecha de subir de nivel de la habilidad que toca según la build. Se ajusta solo al tamaño del HUD. |
-| **Diferencia de oro** | Bajo el KDA de cada jugador al pulsar TAB, frente al rival de la misma fila del marcador (+ en azul, − en rojo). Sigue al marcador si lo arrastras o reordenas las filas. |
+| **Diferencia de oro** | Bajo el KDA de cada jugador al pulsar TAB, frente al rival de la misma fila del marcador (+ en azul, − en rojo). Sigue al marcador si lo arrastras o reordenas las filas. **En clasificatorias está desactivada por defecto** ([por qué](#normas-de-riot)). |
 | **CS por minuto** | Siempre visible: tu CS/min frente a la media de un rango (por defecto, dos por encima del tuyo). |
 | **Perfiles** | Los 10 jugadores de la partida, tu perfil y un buscador con rango, campeones más jugados e historial. |
 
@@ -99,7 +99,7 @@ Son medidas de un solo equipo y orientativas. U.GG ofrece más funciones (overla
 
 > El ejecutable no está firmado, así que Windows SmartScreen puede avisar la primera vez: «Más información» → «Ejecutar de todas formas». Puedes comprobar el SHA-256 que figura en la release.
 
-- **Actualizar:** haz doble clic en el `.exe` de la versión nueva. Sustituye a la anterior y conserva tus ajustes.
+- **Actualizar:** es automático desde la v0.1.3 ([cómo funciona](#actualizaciones-automáticas)). Si vienes de una versión anterior, haz doble clic en el `.exe` nuevo una última vez: sustituye a la anterior y conserva tus ajustes.
 - **Abrir la ventana:** clic en el icono de la bandeja.
 
 Desde una terminal también hay comandos:
@@ -125,6 +125,8 @@ cargo test                 # tests unitarios
 cargo test -- --ignored    # tests reales contra OP.GG y amitilted
 ```
 
+Las releases se firman con `cargo run --example release_sign -- sign <versión> bronzeplanner.exe`, que usa la clave privada del autor (fuera del repositorio) y crea el `.sig` que se sube junto al `.exe`. Una release sin firma válida no se instala sola.
+
 ## Cómo funciona
 
 ```
@@ -132,7 +134,9 @@ cargo test -- --ignored    # tests reales contra OP.GG y amitilted
                                                      │
  partida ──Live Client Data API (127.0.0.1:2999)─────┤──► overlays Win32 (habilidad, oro, CS)
                                                      │
-                                                     └──HTTPS──► amitilted.com (tabla de CS, cada X días)
+                                                     ├──HTTPS──► amitilted.com (tabla de CS, cada X días)
+                                                     │
+                                                     └──HTTPS──► GitHub (versiones nuevas, firmadas)
 ```
 
 - **Cliente.** Lee el `lockfile` del cliente y escucha sus eventos por la API local (LCU). Con el cliente cerrado solo comprueba el `lockfile` cada 5 s.
@@ -141,6 +145,26 @@ cargo test -- --ignored    # tests reales contra OP.GG y amitilted
   - Para la diferencia de oro busca el marcador en una captura de pantalla (los retratos de los campeones). Así sabe dónde está y en qué orden están las filas.
   - Todos los overlays son ventanas transparentes a los clics que nunca toman el foco.
 - **Sin trampas.** No lee ni escribe la memoria del juego, no inyecta código y no usa hooks de DirectX ni de teclado. Solo usa APIs locales oficiales y lo que ya se ve en pantalla.
+
+## Actualizaciones automáticas
+
+bronzePlanner se actualiza solo, sin que tengas que hacer nada:
+
+1. Al arrancar y luego una vez al día pregunta a GitHub por la última release de este repositorio.
+2. Si hay una versión más nueva, descarga el `.exe` y su firma (`bronzeplanner.exe.sig`).
+3. **Solo la instala si la firma es del autor.** Cada versión se firma con una clave Ed25519 que no está en GitHub, y el programa lleva dentro la clave pública para comprobarla. La firma cubre el contenido del `.exe` y su número de versión. Así, aunque alguien entrara en la cuenta de GitHub, no podría colar un ejecutable modificado ni hacer pasar una versión antigua por nueva.
+4. La instala con el LoL cerrado o en el menú principal y con la ventana de bronzePlanner cerrada, **nunca en la selección de campeón ni en partida**. Tarda menos de un segundo y conserva tus ajustes.
+5. Al abrir la ventana verás «Actualizado a la v…».
+
+Se puede desactivar en **Ajustes → Actualizaciones**, donde también hay un botón **Buscar ahora**.
+
+## Normas de Riot
+
+Riot no permite herramientas que den información de la partida que el jugador no tendría por sí mismo, sobre todo en clasificatorias. bronzePlanner solo usa la API local oficial y lo que ya se ve en pantalla:
+- **Builds, habilidades y CS/min** son datos públicos o tuyos, como los de cualquier web de builds.
+- **La diferencia de oro** se calcula solo con los objetos que el juego muestra mientras ves a cada rival, y recuerda los últimos vistos igual que el marcador.
+
+Aun así, Riot no la ha aprobado expresamente, así que **en clasificatorias no se muestra**. Lo sabe por la cola que indica el cliente, y si no puede saberla tampoco la muestra. Si quieres verla también ahí, actívala en **Ajustes → En partida → También en clasificatorias**, bajo tu responsabilidad. En normales, ARAM y demás colas funciona siempre.
 
 ## Privacidad y seguridad
 
@@ -152,6 +176,7 @@ Solo se conecta a estos servicios, siempre por HTTPS:
 | `mcp-api.op.gg` | Builds, rangos e historial | En la selección de campeón y al buscar perfiles |
 | `raw.communitydragon.org` | Iconos y nombres de runas, objetos y campeones | Solo con el cliente cerrado; con él abierto se leen del propio cliente |
 | `amitilted.com` | Tabla de CS por rango | Cada 7 días (ajustable; 0 = nunca) |
+| `api.github.com` y `github.com` | Buscar y descargar versiones nuevas de bronzePlanner | Al arrancar y una vez al día (desactivable) |
 
 - Sin telemetría, cuentas ni claves de API. No guarda contraseñas: la de la LCU la genera el cliente en cada sesión, se lee del `lockfile` y solo se usa contra `127.0.0.1`.
 - El certificado autofirmado del cliente solo se acepta para `127.0.0.1`. Las conexiones externas validan TLS con normalidad, y las locales no siguen redirecciones.

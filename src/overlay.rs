@@ -34,6 +34,8 @@ const SKILL_EVERY: u32 = 10;
 /// Con TAB pulsado, cada cuántos ciclos se refresca el oro (1 s).
 const STATS_EVERY: u32 = 20;
 const CONFIG_EVERY: Duration = Duration::from_secs(5);
+/// Reintento de averiguar si la partida es clasificatoria (si el cliente no respondió).
+const RANKED_RETRY: Duration = Duration::from_secs(5);
 
 /// Orden de subida y posición (OP.GG) del último campeón importado.
 struct Plan {
@@ -306,6 +308,18 @@ fn settings_mtime() -> Option<std::time::SystemTime> {
     settings_files().iter().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max()
 }
 
+/// ¿La partida en curso es de una cola clasificatoria? Lo dice el cliente (LCU); None si no responde.
+fn ranked_game() -> Option<bool> {
+    let (port, pw) = crate::lcu::read_lockfile()?;
+    let lcu = crate::lcu::Lcu::new(port, &pw).ok()?;
+    let gf = lcu.get("/lol-gameflow/v1/session").ok()?;
+    Some(is_ranked_queue(&gf["gameData"]["queue"]))
+}
+
+fn is_ranked_queue(queue: &Value) -> bool {
+    queue["isRanked"].as_bool().unwrap_or(false) || queue["type"].as_str().is_some_and(|t| t.starts_with("RANKED"))
+}
+
 /// Rango en solitario de la cuenta conectada al cliente (o el de la temporada anterior).
 fn own_tier() -> Option<usize> {
     let (port, pw) = crate::lcu::read_lockfile()?;
@@ -357,6 +371,9 @@ struct GameState {
     /// Ciclo en el que volver a leer el orden (tras abrir el marcador o soltar el ratón).
     recheck_at: Option<u32>,
     mouse_was_down: bool,
+    /// ¿Es una partida clasificatoria? (None: aún sin saber) y último intento de averiguarlo.
+    ranked: Option<bool>,
+    ranked_try: Option<Instant>,
 }
 
 struct Ticker {
@@ -616,10 +633,24 @@ impl Ticker {
             offset: (0.0, 0.0),
             recheck_at: None,
             mouse_was_down: false,
+            ranked: None,
+            ranked_try: None,
         });
 
         // Marcador (TAB): oro de cada jugador frente a su rival de calle.
-        let tab = self.cfg.gold_overlay && tab_down();
+        let mut tab = self.cfg.gold_overlay && tab_down();
+        // En clasificatorias solo si el jugador lo ha activado. Si no se sabe la cola, no se
+        // muestra (se reintenta cada pocos segundos mientras se pulsa TAB).
+        if tab && !self.cfg.gold_in_ranked {
+            if g.ranked.is_none() && g.ranked_try.is_none_or(|t| t.elapsed() >= RANKED_RETRY) {
+                g.ranked_try = Some(Instant::now());
+                g.ranked = ranked_game();
+                if g.ranked == Some(true) {
+                    crate::log!("Partida clasificatoria: diferencia de oro desactivada (Ajustes)");
+                }
+            }
+            tab = g.ranked == Some(false);
+        }
         // Releer el orden del marcador poco después de abrirlo (cuando ya se ha dibujado) y tras
         // soltar el ratón (posible reordenación).
         let mouse = (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0;
@@ -1397,6 +1428,16 @@ mod tests {
         let q: Vec<Feature> = vec![t[0].clone(); 5];
         assert_eq!(assign(&q, &q, &[4, 3, 2, 1, 0]).0, vec![4, 3, 2, 1, 0]);
         assert_eq!(permutations(5).len(), 120);
+    }
+
+    #[test]
+    fn ranked_queues() {
+        use serde_json::json;
+        assert!(is_ranked_queue(&json!({"id": 420, "type": "RANKED_SOLO_5x5", "isRanked": true})));
+        assert!(is_ranked_queue(&json!({"id": 440, "type": "RANKED_FLEX_SR"})));
+        assert!(!is_ranked_queue(&json!({"id": 400, "type": "NORMAL", "isRanked": false})));
+        assert!(!is_ranked_queue(&json!({"id": 450, "type": "ARAM_UNRANKED_5x5", "isRanked": false})));
+        assert!(!is_ranked_queue(&json!(null)));
     }
 
     #[test]

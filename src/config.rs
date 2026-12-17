@@ -17,12 +17,17 @@ pub struct Config {
     pub skill_overlay: bool,
     /// Al mantener TAB: diferencia de oro de cada jugador frente a su rival de calle.
     pub gold_overlay: bool,
+    /// Mostrar también la diferencia de oro en clasificatorias (por defecto no, por prudencia
+    /// con las normas de Riot sobre información de la partida).
+    pub gold_in_ranked: bool,
     /// En partida: CS/min frente a un rango de referencia.
     pub cs_overlay: bool,
     /// Rango de referencia para el CS: "auto" (dos por encima del propio) o un tier ("GOLD"...).
     pub cs_target: String,
     /// Cada cuántos días se actualiza la tabla de CS por rango (0 = nunca).
     pub cs_refresh_days: u32,
+    /// Buscar e instalar versiones nuevas (firmadas por el autor) desde GitHub.
+    pub auto_update: bool,
     /// Última región conocida (EUW, NA...), para buscar perfiles con el cliente cerrado.
     pub region: String,
     /// Perfil propio (Riot ID "Nombre#TAG" y región de OP.GG): pestaña Perfil y resaltado en partida.
@@ -40,9 +45,11 @@ impl Default for Config {
             auto_open: true,
             skill_overlay: true,
             gold_overlay: true,
+            gold_in_ranked: false,
             cs_overlay: true,
             cs_target: "auto".into(),
             cs_refresh_days: 7,
+            auto_update: true,
             region: "EUW".into(),
             own_riot_id: String::new(),
             own_region: String::new(),

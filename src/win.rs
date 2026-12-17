@@ -36,8 +36,28 @@ pub fn claim_ui() -> bool {
     claim(UI_MUTEX)
 }
 
-fn ui_running() -> bool {
+pub fn ui_running() -> bool {
     exists(UI_MUTEX)
+}
+
+/// ¿Hay una partida abierta (ventana del juego)?
+pub fn game_running() -> bool {
+    let class = wide("RiotWindowClass");
+    !unsafe { FindWindowW(class.as_ptr(), null()) }.is_null()
+}
+
+/// Ventana (de mensajes) del icono de la bandeja, para quitarlo al salir.
+static TRAY_HWND: std::sync::atomic::AtomicPtr<core::ffi::c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Quita el icono de la bandeja (antes de terminar el proceso).
+pub fn remove_tray() {
+    let hwnd = TRAY_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if !hwnd.is_null() {
+        unsafe {
+            let nid = notify_data(hwnd as HWND);
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+        }
+    }
 }
 
 /// ¿Hay un proceso de fondo en marcha?
@@ -158,6 +178,7 @@ pub fn run_tray() {
             crate::log!("No se pudo crear la ventana de la bandeja");
             return;
         }
+        TRAY_HWND.store(hwnd as _, std::sync::atomic::Ordering::SeqCst);
         let mut nid = notify_data(hwnd);
         // Icono 1 incrustado en el exe (assets/logo.ico, ver build.rs).
         nid.hIcon = LoadImageW(hinst, 1 as _, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED) as HICON;

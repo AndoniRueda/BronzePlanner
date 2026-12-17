@@ -17,6 +17,7 @@ mod opgg;
 mod overlay;
 mod pyobj;
 mod ui;
+mod update;
 mod win;
 
 use std::time::Duration;
@@ -47,6 +48,17 @@ fn main() {
         }
         "console" => {
             run();
+            Ok(())
+        }
+        // Arrancado por la versión anterior tras actualizarse: esperar a que libere el mutex.
+        "updated" => {
+            for _ in 0..50 {
+                if win::claim_daemon() {
+                    daemon();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
             Ok(())
         }
         "ui" => {
@@ -103,6 +115,11 @@ fn run() {
         eprintln!("bronzePlanner ya está en ejecución.");
         return;
     }
+    daemon();
+}
+
+/// Proceso de fondo (con el mutex ya reclamado).
+fn daemon() {
     log::init();
     log!("bronzePlanner {} iniciado", env!("CARGO_PKG_VERSION"));
     std::thread::spawn(client_loop);
@@ -112,6 +129,7 @@ fn run() {
         benchmark::refresh_if_due(config::Config::load().cs_refresh_days);
         std::thread::sleep(Duration::from_secs(6 * 3600));
     });
+    std::thread::spawn(update::background);
     // El hilo principal atiende el icono de la bandeja (bloquea hasta "Salir").
     win::run_tray();
 }
