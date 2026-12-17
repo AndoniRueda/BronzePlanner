@@ -15,6 +15,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const UI_TITLE: &str = "bronzePlanner";
 const DAEMON_MUTEX: &str = "Local\\bronzePlanner";
 const UI_MUTEX: &str = "Local\\bronzePlanner.ui";
+/// Evento con el que se pide a las demás instancias que se cierren solas (`stop_others`).
+const QUIT_EVENT: &str = "Local\\bronzePlanner.quit";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -38,6 +40,86 @@ pub fn claim_ui() -> bool {
 
 pub fn ui_running() -> bool {
     exists(UI_MUTEX)
+}
+
+/// Hilo que espera la petición de cierre de otra instancia (`stop_others`) y termina el proceso
+/// ordenadamente (quitando el icono de la bandeja si lo hay).
+pub fn listen_for_quit() {
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+    let n = wide(QUIT_EVENT);
+    let ev = unsafe { CreateEventW(null(), 1, 0, n.as_ptr()) };
+    if ev.is_null() {
+        return;
+    }
+    let ev = ev as usize;
+    std::thread::spawn(move || {
+        unsafe { WaitForSingleObject(ev as _, INFINITE) };
+        remove_tray();
+        std::process::exit(0);
+    });
+}
+
+/// Cierra las demás instancias de bronzePlanner: primero se lo pide (evento con nombre) y, si
+/// alguna no termina en 3 s (versiones antiguas que no lo escuchan), la termina.
+pub fn stop_others() {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcessId, OpenProcess, ResetEvent, SetEvent, TerminateProcess,
+        WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+    let n = wide(QUIT_EVENT);
+    unsafe {
+        let ev = CreateEventW(null(), 1, 0, n.as_ptr());
+        // Abrir los procesos antes de avisar, para poder esperar a que terminen.
+        let procs: Vec<_> = other_instances(GetCurrentProcessId())
+            .into_iter()
+            .map(|pid| OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid))
+            .filter(|h| !h.is_null())
+            .collect();
+        if !ev.is_null() {
+            SetEvent(ev);
+        }
+        for h in procs {
+            if WaitForSingleObject(h, 3000) != WAIT_OBJECT_0 {
+                TerminateProcess(h, 0);
+                WaitForSingleObject(h, 2000);
+            }
+            CloseHandle(h);
+        }
+        if !ev.is_null() {
+            // El evento es de reinicio manual: dejarlo apagado para las instancias que se abran luego.
+            ResetEvent(ev);
+            CloseHandle(ev);
+        }
+    }
+}
+
+/// PID de los demás procesos `bronzeplanner.exe`.
+fn other_instances(me: u32) -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    let mut pids = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return pids;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let name = String::from_utf16_lossy(&e.szExeFile[..len]);
+            if name.eq_ignore_ascii_case("bronzeplanner.exe") && e.th32ProcessID != me {
+                pids.push(e.th32ProcessID);
+            }
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    pids
 }
 
 /// ¿Hay una partida abierta (ventana del juego)?
@@ -239,11 +321,6 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         return 0;
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
-}
-
-/// Ruta absoluta a un ejecutable de `%SystemRoot%\System32` (evita resolverlo por el PATH).
-pub fn system_exe(name: &str) -> std::path::PathBuf {
-    windows_exe("System32").join(name)
 }
 
 /// Ruta absoluta dentro de `%SystemRoot%` (por defecto `C:\Windows`).

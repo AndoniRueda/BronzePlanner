@@ -130,6 +130,7 @@ fn daemon() {
         std::thread::sleep(Duration::from_secs(6 * 3600));
     });
     std::thread::spawn(update::background);
+    win::listen_for_quit();
     // El hilo principal atiende el icono de la bandeja (bloquea hasta "Salir").
     win::run_tray();
 }

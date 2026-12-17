@@ -49,6 +49,7 @@ pub fn run() {
         win::open_ui();
         return;
     }
+    win::listen_for_quit();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(win::UI_TITLE)
         .with_inner_size([WIDTH, 720.0])

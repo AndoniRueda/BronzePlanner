@@ -73,11 +73,7 @@ pub fn uninstall() -> Result<(), String> {
     Ok(())
 }
 
-/// Detiene cualquier otra instancia en ejecución.
+/// Detiene cualquier otra instancia en ejecución (proceso de fondo y ventana).
 pub fn stop() {
-    let me = std::process::id().to_string();
-    let _ = Command::new(crate::win::system_exe("taskkill.exe"))
-        .args(["/F", "/IM", "bronzeplanner.exe", "/FI", &format!("PID ne {me}")])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+    crate::win::stop_others();
 }
