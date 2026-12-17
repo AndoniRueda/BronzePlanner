@@ -1,6 +1,6 @@
 [package]
 name = "bronzeplanner"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 authors = ["Andoni Rueda"]
 description = "Importa runas y objetos de OP.GG al cliente de League of Legends"
