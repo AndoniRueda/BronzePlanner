@@ -37,13 +37,28 @@ pub fn claim_ui() -> bool {
 }
 
 fn ui_running() -> bool {
-    let n = wide(UI_MUTEX);
+    exists(UI_MUTEX)
+}
+
+/// ¿Hay un proceso de fondo en marcha?
+pub fn daemon_running() -> bool {
+    exists(DAEMON_MUTEX)
+}
+
+fn exists(name: &str) -> bool {
+    let n = wide(name);
     let h = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, n.as_ptr()) };
     if h.is_null() {
         return false;
     }
     unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
     true
+}
+
+/// Mensaje de error en un cuadro de diálogo (cuando no hay consola donde escribirlo).
+pub fn error_box(msg: &str) {
+    let (m, t) = (wide(msg), wide(UI_TITLE));
+    unsafe { MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
 /// Abre la ventana (proceso aparte) o la trae al frente si ya está abierta.
@@ -60,9 +75,22 @@ pub fn open_ui() {
         return;
     }
     if let Ok(exe) = std::env::current_exe() {
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        let _ = std::process::Command::new(exe).arg("ui").creation_flags(DETACHED_PROCESS).spawn();
+        spawn_ui(&exe);
     }
+}
+
+/// Lanza `exe ui` desacoplado. La E/S estándar va a null: si se heredan los identificadores de
+/// consola (no válidos en un proceso sin consola), la ventana se cierra nada más arrancar.
+pub fn spawn_ui(exe: &std::path::Path) {
+    use std::process::{Command, Stdio};
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let _ = Command::new(exe)
+        .arg("ui")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS)
+        .spawn();
 }
 
 /// Rectángulo del cliente de LoL en puntos lógicos (x, y, ancho, alto) y ancho total del escritorio.

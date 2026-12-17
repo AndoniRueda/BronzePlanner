@@ -89,21 +89,29 @@ Son medidas de un solo equipo y orientativas. U.GG ofrece más funciones (overla
 
 **Requisitos:** Windows 10 u 11 de 64 bits y League of Legends. No hace falta instalar nada más: es un único `.exe` sin dependencias. No usa .NET, Electron, navegador ni Visual C++ Redistributable, porque el runtime de C va incluido y el resto son DLL de Windows.
 
-1. Descarga `bronzeplanner.exe` de la [última release](https://github.com/AndoniRueda/BronzePlanner/releases/latest) o compílalo (ver abajo).
-   El ejecutable no está firmado, así que Windows SmartScreen puede avisar la primera vez: «Más información» → «Ejecutar de todas formas». Puedes comprobar el SHA-256 que figura en la release.
-2. Ejecuta:
-   ```powershell
-   .\bronzeplanner.exe install
-   ```
-   Esto lo copia a `%LOCALAPPDATA%\bronzePlanner`, lo añade al inicio de Windows (solo para tu usuario, sin permisos de administrador) y lo arranca con un icono en la bandeja.
+1. Descarga `bronzeplanner.exe` de la [última release](https://github.com/AndoniRueda/BronzePlanner/releases/latest).
+2. **Haz doble clic.** La primera vez se instala solo y abre la ventana:
+   - se copia a `%LOCALAPPDATA%\bronzePlanner`;
+   - se añade al inicio de Windows, solo para tu usuario y sin permisos de administrador;
+   - queda en marcha con un icono en la bandeja.
+
+   Después puedes borrar el archivo descargado.
+
+> El ejecutable no está firmado, así que Windows SmartScreen puede avisar la primera vez: «Más información» → «Ejecutar de todas formas». Puedes comprobar el SHA-256 que figura en la release.
+
+- **Actualizar:** haz doble clic en el `.exe` de la versión nueva. Sustituye a la anterior y conserva tus ajustes.
+- **Abrir la ventana:** clic en el icono de la bandeja.
+
+Desde una terminal también hay comandos:
 
 | Comando | Qué hace |
 |---|---|
-| `bronzeplanner.exe install` | Instala, activa el arranque con Windows e inicia. |
+| `bronzeplanner.exe` | Lo mismo que el doble clic. |
+| `bronzeplanner.exe install` | Instala (o actualiza), activa el arranque con Windows e inicia, sin abrir la ventana. |
 | `bronzeplanner.exe uninstall` | Lo quita del inicio y lo detiene. |
 | `bronzeplanner.exe stop` | Detiene la instancia en ejecución. |
-| `bronzeplanner.exe ui` | Abre la ventana. También al hacer doble clic en el icono de la bandeja. |
-| `bronzeplanner.exe console` | Ejecuta mostrando el log (depuración). |
+| `bronzeplanner.exe ui` | Abre la ventana. |
+| `bronzeplanner.exe console` | Ejecuta desde la carpeta actual mostrando el log (depuración, sin instalar). |
 
 La configuración está en `%LOCALAPPDATA%\bronzePlanner\config.json` y se edita desde la pestaña **Ajustes**. El log está en la misma carpeta.
 

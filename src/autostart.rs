@@ -12,8 +12,17 @@ const VALUE: &str = "bronzePlanner";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 
-fn installed_exe() -> PathBuf {
+pub fn installed_exe() -> PathBuf {
     data_dir().join("bronzeplanner.exe")
+}
+
+/// ¿Es este proceso la copia instalada (la que arranca con Windows)?
+pub fn is_installed_copy() -> bool {
+    let same = |a: PathBuf, b: PathBuf| {
+        let canon = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p).to_string_lossy().to_lowercase();
+        canon(a) == canon(b)
+    };
+    std::env::current_exe().is_ok_and(|me| same(me, installed_exe()))
 }
 
 pub fn install() -> Result<(), String> {
@@ -43,6 +52,9 @@ pub fn install() -> Result<(), String> {
     let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY).map_err(|e| e.to_string())?;
     run.set_value(VALUE, &format!("\"{}\"", dst.display())).map_err(|e| e.to_string())?;
     Command::new(&dst)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| e.to_string())?;

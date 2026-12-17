@@ -27,7 +27,8 @@ const IDLE_POLL: Duration = Duration::from_secs(5);
 const HELP: &str = "bronzePlanner: importa runas y objetos de OP.GG al cliente de LoL.
 
 Uso:
-  bronzeplanner             Ejecuta en segundo plano (con icono en la bandeja)
+  bronzeplanner             Doble clic: la primera vez lo instala y abre la ventana; después,
+                            abre la ventana (o arranca en segundo plano al iniciar Windows)
   bronzeplanner ui          Abre la ventana
   bronzeplanner install     Instala en %LOCALAPPDATA%\\bronzePlanner, arranca con Windows y lo inicia
   bronzeplanner uninstall   Lo quita del inicio de Windows y lo detiene
@@ -40,7 +41,11 @@ fn main() {
         attach_console();
     }
     let result = match arg.as_str() {
-        "" | "console" => {
+        "" => {
+            double_click();
+            Ok(())
+        }
+        "console" => {
             run();
             Ok(())
         }
@@ -71,6 +76,25 @@ fn main() {
     if let Err(e) = result {
         eprintln!("Error: {e}");
         std::process::exit(1);
+    }
+}
+
+/// Sin argumentos: doble clic en el .exe o arranque con Windows.
+/// - Desde cualquier sitio que no sea la copia instalada (p. ej. Descargas): instala (o actualiza)
+///   y abre la ventana para que se vea que funciona.
+/// - Copia instalada con el proceso de fondo ya en marcha: abre la ventana.
+/// - Copia instalada sin proceso de fondo (inicio de Windows): arranca en segundo plano.
+fn double_click() {
+    if !autostart::is_installed_copy() {
+        match autostart::install() {
+            Ok(()) => win::spawn_ui(&autostart::installed_exe()),
+            Err(e) => win::error_box(&format!("No se pudo instalar bronzePlanner:
+{e}")),
+        }
+    } else if win::daemon_running() {
+        win::open_ui();
+    } else {
+        run();
     }
 }
 
