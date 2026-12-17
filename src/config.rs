@@ -1,0 +1,70 @@
+//! Ajustes compartidos entre el proceso de fondo y la ventana (`config.json`).
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub import_runes: bool,
+    pub import_items: bool,
+    pub import_spells: bool,
+    /// Destello en la F (si no, en la D).
+    pub flash_on_f: bool,
+    /// Abrir la ventana sola al entrar en selección de campeón.
+    pub auto_open: bool,
+    /// Ficha sobre el juego con la habilidad que toca subir.
+    pub skill_overlay: bool,
+    /// Al mantener TAB: diferencia de oro de cada jugador frente a su rival de calle.
+    pub gold_overlay: bool,
+    /// En partida: CS/min frente a un rango de referencia.
+    pub cs_overlay: bool,
+    /// Rango de referencia para el CS: "auto" (dos por encima del propio) o un tier ("GOLD"...).
+    pub cs_target: String,
+    /// Cada cuántos días se actualiza la tabla de CS por rango (0 = nunca).
+    pub cs_refresh_days: u32,
+    /// Última región conocida (EUW, NA...), para buscar perfiles con el cliente cerrado.
+    pub region: String,
+    /// Perfil propio (Riot ID "Nombre#TAG" y región de OP.GG): pestaña Perfil y resaltado en partida.
+    pub own_riot_id: String,
+    pub own_region: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            import_runes: true,
+            import_items: true,
+            import_spells: true,
+            flash_on_f: false,
+            auto_open: true,
+            skill_overlay: true,
+            gold_overlay: true,
+            cs_overlay: true,
+            cs_target: "auto".into(),
+            cs_refresh_days: 7,
+            region: "EUW".into(),
+            own_riot_id: String::new(),
+            own_region: String::new(),
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    crate::log::data_dir().join("config.json")
+}
+
+impl Config {
+    /// Se relee en cada importación: es un fichero diminuto y así los cambios de la ventana
+    /// se aplican sin reiniciar el proceso de fondo.
+    pub fn load() -> Self {
+        std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let _ = std::fs::create_dir_all(crate::log::data_dir());
+        if let Ok(s) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path(), s);
+        }
+    }
+}

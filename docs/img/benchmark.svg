@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="556" viewBox="0 0 960 556" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Arial, sans-serif">
+<rect width="960" height="556" rx="14" fill="#0c0f14"/>
+<text x="28" y="42" font-size="20" font-weight="600" fill="#e4e7ec">bronzePlanner frente a U.GG</text>
+<text x="28" y="66" font-size="13" fill="#929ca8">Mismo equipo (Ryzen 7 9800X3D, Windows 11), cliente de LoL cerrado, ambas apps en reposo. Menos es mejor.</text>
+<rect x="28" y="88" width="440" height="210" rx="10" fill="#141920" stroke="#262e3a"/>
+<text x="44" y="116" font-size="15" font-weight="600" fill="#e4e7ec">Memoria RAM privada</text>
+<text x="44" y="135" font-size="11.5" fill="#929ca8">MB · media de 60 s</text>
+<line x1="44" y1="148" x2="44" y2="286" stroke="#222a35" stroke-width="1"/>
+<text x="44" y="162.0" font-size="12" fill="#929ca8">bronzePlanner · fondo</text>
+<rect x="44" y="168.0" width="3.0" height="12" rx="3" fill="#d68c42"/>
+<text x="55.0" y="178.0" font-size="12.5" font-weight="600" fill="#e4e7ec">1,9 MB</text>
+<text x="44" y="207.33333333333334" font-size="12" fill="#929ca8">bronzePlanner · ventana</text>
+<rect x="44" y="213.33333333333334" width="3.0" height="12" rx="3" fill="#d68c42"/>
+<text x="55.0" y="223.33333333333334" font-size="12.5" font-weight="600" fill="#e4e7ec">12,7 MB</text>
+<text x="44" y="252.66666666666669" font-size="12" fill="#929ca8">U.GG</text>
+<rect x="44" y="258.6666666666667" width="258.0" height="12" rx="3" fill="#7d8796"/>
+<text x="310.0" y="268.6666666666667" font-size="12.5" font-weight="600" fill="#e4e7ec">1.876 MB</text>
+<rect x="492" y="88" width="440" height="210" rx="10" fill="#141920" stroke="#262e3a"/>
+<text x="508" y="116" font-size="15" font-weight="600" fill="#e4e7ec">Procesos</text>
+<text x="508" y="135" font-size="11.5" fill="#929ca8">máximo observado</text>
+<line x1="508" y1="148" x2="508" y2="286" stroke="#222a35" stroke-width="1"/>
+<text x="508" y="162.0" font-size="12" fill="#929ca8">bronzePlanner · fondo</text>
+<rect x="508" y="168.0" width="6.1" height="12" rx="3" fill="#d68c42"/>
+<text x="522.1" y="178.0" font-size="12.5" font-weight="600" fill="#e4e7ec">1</text>
+<text x="508" y="207.33333333333334" font-size="12" fill="#929ca8">bronzePlanner · ventana</text>
+<rect x="508" y="213.33333333333334" width="12.3" height="12" rx="3" fill="#d68c42"/>
+<text x="528.3" y="223.33333333333334" font-size="12.5" font-weight="600" fill="#e4e7ec">2</text>
+<text x="508" y="252.66666666666669" font-size="12" fill="#929ca8">U.GG</text>
+<rect x="508" y="258.6666666666667" width="258.0" height="12" rx="3" fill="#7d8796"/>
+<text x="774.0" y="268.6666666666667" font-size="12.5" font-weight="600" fill="#e4e7ec">42</text>
+<rect x="28" y="316" width="440" height="210" rx="10" fill="#141920" stroke="#262e3a"/>
+<text x="44" y="344" font-size="15" font-weight="600" fill="#e4e7ec">CPU en reposo</text>
+<text x="44" y="363" font-size="11.5" fill="#929ca8">% del total · media de 60 s</text>
+<line x1="44" y1="376" x2="44" y2="514" stroke="#222a35" stroke-width="1"/>
+<text x="44" y="390.0" font-size="12" fill="#929ca8">bronzePlanner · fondo</text>
+<rect x="44" y="396.0" width="3.0" height="12" rx="3" fill="#d68c42"/>
+<text x="55.0" y="406.0" font-size="12.5" font-weight="600" fill="#e4e7ec">0 %</text>
+<text x="44" y="435.3333333333333" font-size="12" fill="#929ca8">bronzePlanner · ventana</text>
+<rect x="44" y="441.3333333333333" width="3.0" height="12" rx="3" fill="#d68c42"/>
+<text x="55.0" y="451.3333333333333" font-size="12.5" font-weight="600" fill="#e4e7ec">0 %</text>
+<text x="44" y="480.6666666666667" font-size="12" fill="#929ca8">U.GG</text>
+<rect x="44" y="486.6666666666667" width="258.0" height="12" rx="3" fill="#7d8796"/>
+<text x="310.0" y="496.6666666666667" font-size="12.5" font-weight="600" fill="#e4e7ec">0,83 % (picos 12,5 %)</text>
+<rect x="492" y="316" width="440" height="210" rx="10" fill="#141920" stroke="#262e3a"/>
+<text x="508" y="344" font-size="15" font-weight="600" fill="#e4e7ec">Espacio en disco</text>
+<text x="508" y="363" font-size="11.5" fill="#929ca8">MB · programa + datos</text>
+<line x1="508" y1="376" x2="508" y2="514" stroke="#222a35" stroke-width="1"/>
+<text x="508" y="390.0" font-size="12" fill="#929ca8">bronzePlanner</text>
+<rect x="508" y="396.0" width="3.0" height="12" rx="3" fill="#d68c42"/>
+<text x="519.0" y="406.0" font-size="12.5" font-weight="600" fill="#e4e7ec">4,9 MB</text>
+<text x="508" y="458.0" font-size="12" fill="#929ca8">U.GG</text>
+<rect x="508" y="464.0" width="258.0" height="12" rx="3" fill="#7d8796"/>
+<text x="774.0" y="474.0" font-size="12.5" font-weight="600" fill="#e4e7ec">2.829 MB</text>
+</svg>

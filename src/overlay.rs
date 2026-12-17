@@ -1,0 +1,1446 @@
+//! Overlays sobre el juego (proceso de fondo, Win32 puro):
+//!
+//! - **Habilidades**: brillo bronce semitransparente (que late) sobre el botón de subir de nivel
+//!   del HUD de la habilidad que toca subir cuando hay un punto disponible. Orden de OP.GG del campeón importado al bloquear (`set_plan`).
+//! - **CS/min** (siempre en partida): arriba a la derecha, frente al rango de referencia.
+//! - **Oro** (solo mientras se mantiene TAB): bajo el KDA de cada jugador en el marcador, su
+//!   diferencia de oro (valor de los objetos) frente a su rival de calle.
+//!
+//! Datos: API oficial del juego (`127.0.0.1:2999/liveclientdata`). No lee memoria ni se inyecta.
+//! Ventanas por capas, siempre encima, transparentes a los clics y que nunca toman el foco: solo se
+//! ven con el juego en modo "sin bordes" o ventana.
+
+use crate::benchmark;
+use crate::config::Config;
+use crate::import::skill_priority;
+use serde_json::Value;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::ptr::null;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_TAB};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const KEYS: [&str; 4] = ["Q", "W", "E", "R"];
+/// Ciclo base: comprobar TAB (barato, sin red).
+const TICK_MS: u32 = 50;
+/// Cada cuántos ciclos se consulta la API para el overlay de habilidades (500 ms).
+const SKILL_EVERY: u32 = 10;
+/// Con TAB pulsado, cada cuántos ciclos se refresca el oro (1 s).
+const STATS_EVERY: u32 = 20;
+const CONFIG_EVERY: Duration = Duration::from_secs(5);
+
+/// Orden de subida y posición (OP.GG) del último campeón importado.
+struct Plan {
+    /// Campeón (alias interno, p. ej. "MonkeyKing") al que corresponde el plan.
+    champion: String,
+    order: Vec<String>,
+    position: String,
+}
+
+static PLAN: Mutex<Plan> = Mutex::new(Plan { champion: String::new(), order: Vec::new(), position: String::new() });
+
+pub fn set_plan(champion: &str, order: Vec<String>, position: &str) {
+    // Se guarda en disco para que sobreviva a un reinicio de la app en mitad de la partida.
+    let json = serde_json::json!({ "champion": champion, "order": order, "position": position });
+    let _ = std::fs::write(crate::log::data_dir().join("plan.json"), json.to_string());
+    if let Ok(mut p) = PLAN.lock() {
+        p.champion = champion.to_string();
+        p.order = order;
+        p.position = position.to_string();
+    }
+}
+
+/// Si la app arranca con la partida ya empezada (o el plan es de otro campeón), pide a OP.GG el
+/// orden de habilidades del campeón que se está jugando. En segundo plano: no bloquea el overlay.
+fn ensure_plan(agent: &ureq::Agent) {
+    let get = |p: &str| crate::lcu::live_get(agent, p).ok();
+    let Some(active) = get("/liveclientdata/activeplayer") else { return };
+    let Some(players) = get("/liveclientdata/playerlist") else { return };
+    let Some(stats) = get("/liveclientdata/gamestats") else { return };
+    let me_id = active["riotId"].as_str().or(active["summonerName"].as_str()).unwrap_or_default();
+    let Some(me) = players.as_array().into_iter().flatten().find(|p| p["riotId"].as_str() == Some(me_id)) else { return };
+    let Some(alias) = me["rawChampionName"].as_str().and_then(|r| r.strip_prefix("game_character_displayname_")) else { return };
+    if PLAN.lock().is_ok_and(|p| p.champion.eq_ignore_ascii_case(alias)) {
+        return;
+    }
+    let alias = alias.to_string();
+    let name = me["championName"].as_str().unwrap_or_default().to_string();
+    let lane = me["position"].as_str().and_then(benchmark::role_index).map(|i| ["top", "jungle", "mid", "adc", "support"][i]);
+    let mode = match stats["gameMode"].as_str() {
+        Some("ARAM") => "aram",
+        Some("URF") => "urf",
+        _ => "ranked",
+    };
+    crate::log!("Partida ya empezada: pidiendo a OP.GG el orden de habilidades de {name}");
+    std::thread::spawn(move || {
+        let Ok(mut store) = crate::import::Store::new() else { return };
+        let pos = match lane {
+            Some(l) if mode == "ranked" => l.to_string(),
+            _ if mode == "ranked" => store.main_position(&alias, &name),
+            _ => "mid".to_string(),
+        };
+        match store.build(&alias, &pos, mode) {
+            Ok(b) => set_plan(&alias, b.skill_order, &pos),
+            Err(e) => crate::log!("No se pudo obtener el orden de habilidades: {e}"),
+        }
+    });
+}
+
+/// Recupera el último plan guardado (al arrancar).
+fn load_plan() {
+    let Some(v) = std::fs::read_to_string(crate::log::data_dir().join("plan.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    else {
+        return;
+    };
+    if let Ok(mut p) = PLAN.lock() {
+        p.champion = v["champion"].as_str().unwrap_or_default().to_string();
+        p.order = v["order"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+        p.position = v["position"].as_str().unwrap_or_default().to_string();
+    }
+}
+
+// ------------------------------------------------------------------------- lógica de habilidades
+
+/// ¿Se puede subir la habilidad `k` (0..4 = Q/W/E/R) con este nivel de campeón?
+fn levelable(k: usize, level: u32, cur: [u32; 4]) -> bool {
+    if k == 3 {
+        let max_r = match level {
+            0..=5 => 0,
+            6..=10 => 1,
+            11..=15 => 2,
+            _ => 3,
+        };
+        cur[3] < max_r
+    } else {
+        // Nivel n de una básica requiere nivel de campeón 2n-1; máximo 5.
+        cur[k] < 5 && cur[k] < level.div_ceil(2)
+    }
+}
+
+/// Habilidad recomendada (0..4) si hay algún punto sin gastar.
+pub fn next_skill(order: &[String], level: u32, cur: [u32; 4]) -> Option<usize> {
+    if level <= cur.iter().sum::<u32>() {
+        return None;
+    }
+    // Recorre el orden de OP.GG: la primera entrada que el jugador aún no ha cubierto y que se
+    // puede subir ahora. Así se adapta si el jugador se ha desviado del orden.
+    let mut count = [0u32; 4];
+    for s in order {
+        let Some(k) = KEYS.iter().position(|key| key == s) else { continue };
+        count[k] += 1;
+        if cur[k] < count[k] && levelable(k, level, cur) {
+            return Some(k);
+        }
+    }
+    // Orden agotado o desconocido: la definitiva primero y luego por prioridad de maximizado.
+    if levelable(3, level, cur) {
+        return Some(3);
+    }
+    let prio = if order.is_empty() { vec!["Q", "W", "E"] } else { skill_priority(order) };
+    prio.iter()
+        .filter_map(|p| KEYS.iter().position(|k| k == p))
+        .find(|&k| levelable(k, level, cur))
+}
+
+fn read_levels(active: &Value) -> Option<(u32, [u32; 4])> {
+    let level = active["level"].as_u64()? as u32;
+    let mut cur = [0u32; 4];
+    for (i, k) in KEYS.iter().enumerate() {
+        cur[i] = active["abilities"][k]["abilityLevel"].as_u64().unwrap_or(0) as u32;
+    }
+    Some((level, cur))
+}
+
+// ------------------------------------------------------------------------------ lógica de oro/CS
+
+/// CS/min propio y referencia: (CS/min típico del rango, índice del rango).
+#[derive(Clone, Copy, PartialEq)]
+struct CsView {
+    per_min: f32,
+    bench: Option<(f32, usize)>,
+}
+
+/// Diferencia de oro de cada fila del marcador (TAB) frente a su rival de calle:
+/// `[equipo azul (izquierda), equipo rojo (derecha)][fila]`, en el orden del marcador.
+type Board = [[Option<i64>; 5]; 2];
+
+/// Valor de los objetos de un jugador (lo que muestra el marcador; el oro sin gastar no se ve).
+fn item_value(p: &Value, prices: &HashMap<i64, i64>) -> i64 {
+    p["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|it| {
+            let id = it["itemID"].as_i64().unwrap_or(0);
+            prices.get(&id).copied().unwrap_or(0) * it["count"].as_i64().unwrap_or(1).max(1)
+        })
+        .sum()
+}
+
+/// Orden de filas del marcador: `order[lado][fila mostrada]` = fila original (orden de la API, que
+/// es el del marcador). Cambia cuando el jugador reordena el marcador arrastrando.
+type RowOrder = [[usize; 5]; 2];
+const DEFAULT_ORDER: RowOrder = [[0, 1, 2, 3, 4]; 2];
+
+/// ¿Se conoce ya algo del jugador? La API solo da los objetos de un rival mientras se le ve
+/// (si no, la lista está vacía); `remember_items` conserva los últimos vistos.
+fn seen(p: &Value) -> bool {
+    // El abalorio (guardián) vale 0 y lo llevan todos: no cuenta.
+    p["items"].as_array().is_some_and(|i| i.iter().any(|it| it["price"].as_i64().unwrap_or(1) > 0))
+}
+
+/// Sustituye la lista de objetos vacía de un jugador (no visible ahora) por la última conocida y
+/// actualiza la memoria con las que sí llegan. Una vez visto un rival, su etiqueta ya no se oculta.
+fn remember_items(memory: &mut HashMap<String, Value>, players: &[Value]) -> Vec<Value> {
+    players
+        .iter()
+        .map(|p| {
+            let key = format!("{}|{}", p["team"], p["riotId"].as_str().or(p["championName"].as_str()).unwrap_or(""));
+            let mut p = p.clone();
+            if seen(&p) {
+                memory.insert(key, p["items"].clone());
+            } else if let Some(items) = memory.get(&key) {
+                p["items"] = items.clone();
+            }
+            p
+        })
+        .collect()
+}
+
+/// Diferencia de oro de cada jugador frente al jugador que tiene a su altura en el otro lado del
+/// marcador (misma fila mostrada, sin mirar roles). Lado azul (ORDER) a la izquierda y rojo (CHAOS)
+/// a la derecha, en el orden de la API salvo que el jugador haya reordenado (`order`).
+/// Mientras uno de los dos no se haya visto, su fila queda sin etiqueta.
+fn board(players: &[Value], prices: &HashMap<i64, i64>, order: &RowOrder) -> Board {
+    let mut teams: [Vec<&Value>; 2] = [
+        players.iter().filter(|p| p["team"] == "ORDER").collect(),
+        players.iter().filter(|p| p["team"] != "ORDER").collect(),
+    ];
+    for (t, team) in teams.iter_mut().enumerate() {
+        let base = std::mem::take(team);
+        *team = order[t].iter().filter_map(|&i| base.get(i).copied()).collect();
+    }
+    let mut out: Board = [[None; 5]; 2];
+    for t in 0..2 {
+        for (row, p) in teams[t].iter().enumerate().take(5) {
+            // Siempre contra quien está a su altura en el otro lado del marcador (sea cual sea su rol).
+            let rival = teams[1 - t].get(row);
+            // Diferencia 0: sin etiqueta (en las dos filas, porque es simétrica).
+            out[t][row] = rival
+                .filter(|r| seen(p) && seen(r))
+                .map(|r| item_value(p, prices) - item_value(r, prices))
+                .filter(|d| *d != 0);
+        }
+    }
+    out
+}
+
+/// Formato de oro compacto: 850, 1.2k, 12k.
+fn kilo(v: i64) -> String {
+    let a = v.unsigned_abs();
+    if a < 1000 {
+        a.to_string()
+    } else if a < 10_000 {
+        format!("{:.1}k", a as f64 / 1000.0)
+    } else {
+        format!("{}k", (a as f64 / 1000.0).round())
+    }
+}
+
+/// Precio total de cada objeto (del cliente de LoL, que está abierto durante la partida).
+fn load_prices() -> Option<HashMap<i64, i64>> {
+    let (port, pw) = crate::lcu::read_lockfile()?;
+    let lcu = crate::lcu::Lcu::new(port, &pw).ok()?;
+    let items = lcu.get("/lol-game-data/assets/v1/items.json").ok()?;
+    let map: HashMap<i64, i64> = items
+        .as_array()?
+        .iter()
+        .filter_map(|i| Some((i["id"].as_i64()?, i["priceTotal"].as_i64()?)))
+        .collect();
+    (!map.is_empty()).then_some(map)
+}
+
+/// Ficheros de ajustes del juego. `PersistedSettings.json` es el que el juego mantiene al día;
+/// `game.cfg` puede quedarse con un valor antiguo.
+fn settings_files() -> [std::path::PathBuf; 2] {
+    let dir = crate::lcu::install_dir().join("Config");
+    [dir.join("PersistedSettings.json"), dir.join("game.cfg")]
+}
+
+/// Escala del HUD elegida en el juego (Opciones → Interfaz), 0.0–1.0.
+/// La resolución no hace falta leerla: se usa el tamaño real de la ventana del juego.
+fn hud_scale() -> f32 {
+    let [persisted, cfg] = settings_files();
+    let from_json = std::fs::read_to_string(persisted)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| {
+            v["files"].as_array()?.iter().find_map(|f| {
+                f["sections"].as_array()?.iter().filter(|s| s["name"] == "HUD").find_map(|s| {
+                    s["settings"].as_array()?.iter().find(|x| x["name"] == "GlobalScale")?["value"]
+                        .as_str()?
+                        .parse()
+                        .ok()
+                })
+            })
+        });
+    from_json
+        .or_else(|| {
+            std::fs::read_to_string(cfg).ok().and_then(|s| {
+                s.lines().find_map(|l| l.trim().strip_prefix("GlobalScale=")).and_then(|v| v.trim().parse().ok())
+            })
+        })
+        .unwrap_or(1.0)
+}
+
+/// Fecha de modificación de los ajustes del juego (para releer la escala del HUD si cambia).
+fn settings_mtime() -> Option<std::time::SystemTime> {
+    settings_files().iter().filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).max()
+}
+
+/// Rango en solitario de la cuenta conectada al cliente (o el de la temporada anterior).
+fn own_tier() -> Option<usize> {
+    let (port, pw) = crate::lcu::read_lockfile()?;
+    let lcu = crate::lcu::Lcu::new(port, &pw).ok()?;
+    let r = lcu.get("/lol-ranked/v1/current-ranked-stats").ok()?;
+    let solo = &r["queueMap"]["RANKED_SOLO_5x5"];
+    ["tier", "previousSeasonEndTier", "highestPreviousSeasonEndTier"]
+        .iter()
+        .find_map(|k| solo[k].as_str().and_then(benchmark::tier_index))
+}
+
+// ------------------------------------------------------------------------------------ ventanas
+
+thread_local! {
+    /// Habilidad resaltada y escala (alto del juego / 1080).
+    static SKILL: Cell<(Option<usize>, f32)> = const { Cell::new((None, 1.0)) };
+    static CS: Cell<(Option<CsView>, f32)> = const { Cell::new((None, 1.0)) };
+    /// Etiquetas, escala y desplazamiento del marcador respecto a su posición por defecto (1080 p).
+    static BOARD: Cell<(Option<Board>, f32, (f32, f32))> = const { Cell::new((None, 1.0, (0.0, 0.0))) };
+}
+
+/// Estado de la partida en curso (se reinicia cuando desaparece la ventana del juego).
+struct GameState {
+    prices: Option<HashMap<i64, i64>>,
+    /// Rango de referencia ya resuelto.
+    target: Option<usize>,
+    table: Option<benchmark::Table>,
+    /// Escala del HUD y fecha de los ajustes de la que se leyó (se relee si el jugador la cambia).
+    hud: f32,
+    hud_mtime: Option<std::time::SystemTime>,
+    /// Últimos objetos conocidos de cada jugador: la API deja de darlos de un rival cuando no se
+    /// le ve, y el marcador sigue mostrando los últimos vistos.
+    last_items: HashMap<String, Value>,
+    /// Ya se anotó en el log el primer cálculo del marcador de esta partida.
+    board_logged: bool,
+    /// Ya se comprobó que el plan de habilidades es del campeón que se juega.
+    plan_checked: bool,
+    /// Orden de filas del marcador, leído de la pantalla (`detect_order`) con los retratos que se
+    /// guardaron al abrir el marcador por primera vez (`[lado][jugador]`, orden de la API).
+    order: RowOrder,
+    templates: Option<[[Feature; 5]; 2]>,
+    /// Jugadores (Riot ID) de cada lado en el orden de la API cuando se guardaron los retratos.
+    /// La API no garantiza el orden entre llamadas, así que todo se refiere a estos.
+    ids: Option<[Vec<String>; 2]>,
+    /// Jugadores de cada lado en la última lista recibida de la API.
+    last_ids: [Vec<String>; 2],
+    /// Desplazamiento del marcador desde el centro (1080 p): se puede arrastrar.
+    offset: (f32, f32),
+    /// Ciclo en el que volver a leer el orden (tras abrir el marcador o soltar el ratón).
+    recheck_at: Option<u32>,
+    mouse_was_down: bool,
+}
+
+struct Ticker {
+    agent: ureq::Agent,
+    cfg: Config,
+    config_at: Instant,
+    demo: bool,
+    n: u32,
+    tab_was_down: bool,
+    game: Option<GameState>,
+    skill_hwnd: HWND,
+    cs_hwnd: HWND,
+    board_hwnd: HWND,
+    /// Última vez que el juego tenía el foco.
+    focused_at: Instant,
+    started: Instant,
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+const CS_W: i32 = 250;
+const CS_H: i32 = 30;
+/// Color clave (transparente) de la capa del marcador.
+const KEY: u32 = 0x00FF_00FF;
+
+/// Posición de las etiquetas de oro en el marcador (TAB), medida sobre una captura a 2560×1440 y
+/// expresada en píxeles de 1080 p relativos al centro del juego. El marcador escala con el alto
+/// de la ventana y no depende de la escala del HUD.
+/// x del centro de la columna KDA de cada lado (izquierda = azul, derecha = rojo).
+const BOARD_KDA_X: [f32; 2] = [-300.75, 239.25];
+/// y del centro del KDA de la primera fila y alto de fila (iguales en los dos lados).
+const BOARD_ROW0_Y: f32 = -191.6;
+const BOARD_ROW_H: f32 = 75.75;
+/// Retratos del marcador: centro x de cada lado, desplazamiento vertical respecto al centro del
+/// KDA y lado del cuadrado que se compara (parte alta del retrato, sin los indicadores de nivel).
+const PORTRAIT_X: [f32; 2] = [-444.75, 93.4];
+const PORTRAIT_DY: f32 = -10.0;
+const PORTRAIT_SAMPLE: f32 = 22.0;
+/// Distancia por debajo de la cual dos retratos se consideran el mismo, y ajuste medio por encima
+/// del cual se considera que el marcador no está donde se busca.
+const PORTRAIT_SAME: f32 = 0.6;
+/// Centro del círculo del retrato respecto al centro del KDA de su fila (1080 p).
+const PORTRAIT_CY: f32 = -0.6;
+/// Distancia horizontal (1080 p) de cada retrato al abalorio de su fila.
+const TRINKET_DX: f32 = 420.0;
+/// Luminancia máxima (0–255) del fondo del marcador alrededor de los retratos.
+const BOARD_BG_MAX: f32 = 40.0;
+/// Contraste mínimo retrato/fondo para dar por visto el marcador.
+const BOARD_MIN_CONTRAST: f32 = 25.0;
+/// Ciclos (50 ms) de espera antes de leer el marcador tras abrirlo o soltar el ratón.
+const RECHECK_DELAY: u32 = 4;
+/// Del centro del KDA a la parte superior de la etiqueta (justo debajo del texto del KDA).
+const BOARD_BELOW: f32 = 9.0;
+const LABEL_W: f32 = 64.0;
+const LABEL_H: f32 = 15.0;
+/// Botones de subir habilidad del HUD (1080 p), medidos con escala de HUD 0 y 1 (interpolación
+/// lineal): separación entre botones, centro vertical desde el borde inferior y ancho/alto.
+/// El botón de la R queda casi centrado (`ARROW_R_X`); Q, W y E a su izquierda.
+const ARROW_SPACING: [f32; 2] = [44.3, 67.1];
+const ARROW_FROM_BOTTOM: [f32; 2] = [105.7, 158.8];
+const ARROW_W: [f32; 2] = [31.7, 48.0];
+const ARROW_H: [f32; 2] = [32.4, 49.1];
+const ARROW_R_X: f32 = -1.2;
+/// Brillo "fantasma" sobre el botón: opacidad que late entre estos valores (0–255) con este periodo.
+const GHOST_ALPHA: (f32, f32) = (55.0, 140.0);
+const GHOST_PERIOD: f32 = 1.2;
+/// Si el juego pierde el foco, los overlays esperan esto antes de ocultarse (así se pueden
+/// hacer capturas con Win+Shift+S, que roba el foco).
+const FOCUS_GRACE: Duration = Duration::from_secs(2);
+
+fn lerp(v: [f32; 2], t: f32) -> f32 {
+    v[0] + (v[1] - v[0]) * t.clamp(0.0, 1.0)
+}
+
+fn sc(v: i32, scale: f32) -> i32 {
+    (v as f32 * scale).round() as i32
+}
+
+fn sf(v: f32, scale: f32) -> i32 {
+    (v * scale).round() as i32
+}
+
+unsafe fn create(
+    hinst: windows_sys::Win32::Foundation::HINSTANCE,
+    name: &str,
+    proc_: WNDPROC,
+    color_key: bool,
+) -> HWND {
+    let class = wide(name);
+    let wc = WNDCLASSW {
+        lpfnWndProc: proc_,
+        hInstance: hinst,
+        lpszClassName: class.as_ptr(),
+        ..std::mem::zeroed()
+    };
+    RegisterClassW(&wc);
+    let hwnd = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        class.as_ptr(),
+        class.as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        0,
+        0,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        hinst,
+        null(),
+    );
+    if !hwnd.is_null() {
+        if color_key {
+            SetLayeredWindowAttributes(hwnd, KEY, 240, LWA_COLORKEY | LWA_ALPHA);
+        } else {
+            SetLayeredWindowAttributes(hwnd, 0, 235, LWA_ALPHA);
+        }
+    }
+    hwnd
+}
+
+/// Diagnóstico (`bronzeplanner overlay-debug`): imprime lo que mostraría el marcador ahora.
+pub fn debug() {
+    let agent = match crate::lcu::live_agent() {
+        Ok(a) => a,
+        Err(e) => return println!("{e}"),
+    };
+    let prices = load_prices();
+    println!("precios: {}", prices.as_ref().map_or(0, |p| p.len()));
+    match crate::lcu::live_get(&agent, "/liveclientdata/playerlist") {
+        Ok(v) => {
+            let list = v.as_array().cloned().unwrap_or_default();
+            let b = board(&remember_items(&mut HashMap::new(), &list), &prices.unwrap_or_default(), &DEFAULT_ORDER);
+            println!("{b:?}");
+        }
+        Err(e) => println!("playerlist: {e}"),
+    }
+    println!("HUD: {}", hud_scale());
+}
+
+/// Hilo de los overlays. `demo` los muestra con datos de ejemplo para comprobar el pintado.
+pub fn run(demo: bool) {
+    unsafe {
+        // Coordenadas en píxeles físicos, como la ventana del juego.
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if !demo {
+            load_plan();
+        }
+        let agent = match crate::lcu::live_agent() {
+            Ok(a) => a,
+            Err(e) => {
+                crate::log!("Overlays desactivados: {e}");
+                return;
+            }
+        };
+        let hinst = GetModuleHandleW(null());
+        let skill_hwnd = create(hinst, "bronzePlannerSkills", Some(skill_proc), false);
+        let cs_hwnd = create(hinst, "bronzePlannerCs", Some(cs_proc), false);
+        let board_hwnd = create(hinst, "bronzePlannerBoard", Some(board_proc), true);
+        if skill_hwnd.is_null() || cs_hwnd.is_null() || board_hwnd.is_null() {
+            crate::log!("No se pudieron crear las ventanas de los overlays");
+            return;
+        }
+        let mut t = Ticker {
+            agent,
+            cfg: Config::load(),
+            config_at: Instant::now(),
+            demo,
+            n: 0,
+            tab_was_down: false,
+            game: None,
+            skill_hwnd,
+            cs_hwnd,
+            board_hwnd,
+            focused_at: Instant::now(),
+            started: Instant::now(),
+        };
+        SetTimer(skill_hwnd, 1, TICK_MS, None);
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER {
+                t.tick();
+            }
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn tab_down() -> bool {
+    (unsafe { GetAsyncKeyState(VK_TAB as i32) } as u16 & 0x8000) != 0
+}
+
+impl Ticker {
+    /// El juego tiene el foco, o lo ha tenido hace menos de `FOCUS_GRACE`.
+    unsafe fn has_focus(&mut self, game: HWND) -> bool {
+        if GetForegroundWindow() == game {
+            self.focused_at = Instant::now();
+        }
+        self.focused_at.elapsed() < FOCUS_GRACE
+    }
+
+    /// Hace latir el brillo del botón de habilidad.
+    unsafe fn pulse(&self) {
+        if IsWindowVisible(self.skill_hwnd) == 0 {
+            return;
+        }
+        let t = self.started.elapsed().as_secs_f32() / GHOST_PERIOD * std::f32::consts::TAU;
+        let a = GHOST_ALPHA.0 + (GHOST_ALPHA.1 - GHOST_ALPHA.0) * (0.5 + 0.5 * t.sin());
+        SetLayeredWindowAttributes(self.skill_hwnd, 0, a as u8, LWA_ALPHA);
+    }
+
+    unsafe fn hide_all(&mut self) {
+        show_skill(self.skill_hwnd, None, [0; 4], 0.0);
+        show_cs(self.cs_hwnd, None, [0; 4]);
+        show_board(self.board_hwnd, None, [0; 4], (0.0, 0.0));
+    }
+
+    unsafe fn tick(&mut self) {
+        self.n = self.n.wrapping_add(1);
+        if self.demo {
+            self.tick_demo();
+            return;
+        }
+        if self.config_at.elapsed() >= CONFIG_EVERY {
+            self.cfg = Config::load();
+            self.config_at = Instant::now();
+        }
+        // Solo con el juego en primer plano; sin partida no hay peticiones de red.
+        let class = wide("RiotWindowClass");
+        let game = FindWindowW(class.as_ptr(), null());
+        if game.is_null() {
+            self.game = None;
+            self.hide_all();
+            return;
+        }
+        let area = match client_rect(game) {
+            Some(a) if IsIconic(game) == 0 && self.has_focus(game) => a,
+            _ => {
+                self.hide_all();
+                return;
+            }
+        };
+        let g = self.game.get_or_insert_with(|| GameState {
+            prices: None,
+            target: None,
+            table: None,
+            hud: hud_scale(),
+            hud_mtime: settings_mtime(),
+            last_items: HashMap::new(),
+            board_logged: false,
+            plan_checked: false,
+            order: DEFAULT_ORDER,
+            templates: None,
+            ids: None,
+            last_ids: Default::default(),
+            offset: (0.0, 0.0),
+            recheck_at: None,
+            mouse_was_down: false,
+        });
+
+        // Marcador (TAB): oro de cada jugador frente a su rival de calle.
+        let tab = self.cfg.gold_overlay && tab_down();
+        // Releer el orden del marcador poco después de abrirlo (cuando ya se ha dibujado) y tras
+        // soltar el ratón (posible reordenación).
+        let mouse = (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0;
+        if tab && (!self.tab_was_down || (g.mouse_was_down && !mouse)) {
+            g.recheck_at = Some(self.n.wrapping_add(RECHECK_DELAY));
+        }
+        g.mouse_was_down = mouse;
+        let reordered = tab && g.recheck_at == Some(self.n) && {
+            g.recheck_at = None;
+            detect_order(g, area)
+        };
+        if tab && (!self.tab_was_down || reordered || self.n.is_multiple_of(STATS_EVERY)) {
+            if g.prices.is_none() {
+                g.prices = load_prices();
+            }
+            let players = crate::lcu::live_get(&self.agent, "/liveclientdata/playerlist");
+            let b = g.prices.as_ref().zip(players.as_ref().ok().and_then(|p| p.as_array())).map(|(prices, list)| {
+                g.last_ids = side_ids(list);
+                let list = align(&remember_items(&mut g.last_items, list), g.ids.as_ref());
+                board(&list, prices, &g.order)
+            });
+            if !g.board_logged {
+                g.board_logged = true;
+                match (&b, &players) {
+                    (Some(b), _) => {
+                        let n = b.iter().flatten().filter(|d| d.is_some()).count();
+                        crate::log!("Marcador (TAB): {n} etiquetas de oro")
+                    }
+                    (None, Err(e)) => crate::log!("Marcador (TAB): sin datos de jugadores: {e}"),
+                    (None, Ok(_)) => crate::log!("Marcador (TAB): sin precios de objetos del cliente"),
+                }
+            }
+            show_board(self.board_hwnd, b, area, g.offset);
+        } else if !tab {
+            g.recheck_at = None;
+            show_board(self.board_hwnd, None, area, (0.0, 0.0));
+        }
+        self.tab_was_down = tab;
+
+        // CS/min (siempre visible) y habilidades: cada 500 ms.
+        if self.n.is_multiple_of(SKILL_EVERY) {
+            if !g.plan_checked && self.cfg.skill_overlay {
+                g.plan_checked = true;
+                ensure_plan(&self.agent);
+            }
+            // Escala del HUD cambiada desde las opciones del juego.
+            let mtime = settings_mtime();
+            if mtime != g.hud_mtime {
+                g.hud_mtime = mtime;
+                g.hud = hud_scale();
+            }
+            let cs = if self.cfg.cs_overlay { read_cs(&self.agent, g, &self.cfg) } else { None };
+            show_cs(self.cs_hwnd, cs, area);
+
+            let next = if self.cfg.skill_overlay {
+                let order = PLAN.lock().map(|p| p.order.clone()).unwrap_or_default();
+                crate::lcu::live_get(&self.agent, "/liveclientdata/activeplayer")
+                    .ok()
+                    .as_ref()
+                    .and_then(read_levels)
+                    .and_then(|(level, cur)| next_skill(&order, level, cur))
+            } else {
+                None
+            };
+            show_skill(self.skill_hwnd, next, area, g.hud);
+        }
+        self.pulse();
+    }
+
+    unsafe fn tick_demo(&mut self) {
+        let area = [0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)];
+        let order: Vec<String> = "Q E W Q Q R Q E Q E R E E W W".split(' ').map(String::from).collect();
+        show_skill(self.skill_hwnd, next_skill(&order, 6, [3, 1, 1, 0]), area, hud_scale());
+        self.pulse();
+        show_cs(self.cs_hwnd, Some(CsView { per_min: 6.8, bench: Some((7.1, 5)) }), area);
+        let b: Board = [
+            [Some(1250), Some(-300), Some(0), Some(2400), Some(-850)],
+            [Some(-1250), Some(300), Some(0), Some(-2400), Some(850)],
+        ];
+        show_board(self.board_hwnd, (tab_down() || self.n < 100).then_some(b), area, (0.0, 0.0));
+    }
+}
+
+/// CS/min del jugador y la referencia de su rango objetivo y rol (solo en la Grieta).
+fn read_cs(agent: &ureq::Agent, g: &mut GameState, cfg: &Config) -> Option<CsView> {
+    let get = |p: &str| crate::lcu::live_get(agent, p).ok();
+    let players = get("/liveclientdata/playerlist")?;
+    let active = get("/liveclientdata/activeplayer")?;
+    let stats = get("/liveclientdata/gamestats")?;
+    let me_id = active["riotId"].as_str().or(active["summonerName"].as_str())?;
+    let me = players
+        .as_array()?
+        .iter()
+        .find(|p| p["riotId"].as_str() == Some(me_id) || p["summonerName"].as_str() == Some(me_id))?;
+    let minutes = stats["gameTime"].as_f64().unwrap_or(0.0) / 60.0;
+    if minutes < 1.0 {
+        return None;
+    }
+    let per_min = (me["scores"]["creepScore"].as_f64().unwrap_or(0.0) / minutes) as f32;
+    let bench = if stats["mapNumber"].as_i64() == Some(11) {
+        let pos = me["position"].as_str().filter(|p| !p.is_empty() && *p != "NONE").map(String::from);
+        let pos = pos.or_else(|| PLAN.lock().ok().map(|p| p.position.clone()));
+        pos.as_deref().and_then(benchmark::role_index).map(|role| {
+            let target = *g.target.get_or_insert_with(|| benchmark::target_tier(&cfg.cs_target, own_tier()));
+            let table = g.table.get_or_insert_with(|| benchmark::load().0);
+            (table[target][role].0, target)
+        })
+    } else {
+        None
+    };
+    Some(CsView { per_min, bench })
+}
+
+/// Rasgo de un retrato: luminancia media en una rejilla de `GRID`×`GRID`, normalizada (media 0,
+/// desviación 1) para que no le afecten pequeños cambios de brillo.
+type Feature = Vec<f32>;
+const GRID: usize = 8;
+
+/// Copia de la zona del juego en pantalla (BGRA, de arriba abajo), como la de OBS: no lee nada
+/// del juego. Sin `CAPTUREBLT`, así no salen nuestros overlays.
+struct Shot {
+    px: Vec<u8>,
+    w: usize,
+    h: usize,
+}
+
+unsafe fn capture(area: [i32; 4]) -> Option<Shot> {
+    let (w, h) = (area[2], area[3]);
+    let screen = GetDC(std::ptr::null_mut());
+    if screen.is_null() {
+        return None;
+    }
+    let mem = CreateCompatibleDC(screen);
+    let mut info: BITMAPINFO = std::mem::zeroed();
+    info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let bmp = if mem.is_null() {
+        std::ptr::null_mut()
+    } else {
+        CreateDIBSection(mem, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0)
+    };
+    let mut shot = None;
+    if !bmp.is_null() && !bits.is_null() {
+        let old = SelectObject(mem, bmp);
+        if BitBlt(mem, 0, 0, w, h, screen, area[0], area[1], SRCCOPY) != 0 {
+            let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec();
+            shot = Some(Shot { px, w: w as usize, h: h as usize });
+        }
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+    }
+    if !mem.is_null() {
+        DeleteDC(mem);
+    }
+    ReleaseDC(std::ptr::null_mut(), screen);
+    shot
+}
+
+/// Rasgos de los 10 retratos (`[lado][fila]`) con el marcador desplazado `offset` (1080 p).
+fn portraits_at(shot: &Shot, offset: (f32, f32)) -> Option<[[Feature; 5]; 2]> {
+    let scale = (shot.h as f32 / 1080.0).max(0.5);
+    let size = sf(PORTRAIT_SAMPLE, scale).max(GRID as i32);
+    let (cx, cy) = (shot.w as f32 / 2.0 / scale + offset.0, shot.h as f32 / 2.0 / scale + offset.1);
+    let mut out: [[Feature; 5]; 2] = Default::default();
+    for (side, col) in out.iter_mut().enumerate() {
+        for (row, slot) in col.iter_mut().enumerate() {
+            let left = sf(cx + PORTRAIT_X[side] - PORTRAIT_SAMPLE / 2.0, scale);
+            let top = sf(cy + BOARD_ROW0_Y + PORTRAIT_DY + row as f32 * BOARD_ROW_H - PORTRAIT_SAMPLE / 2.0, scale);
+            if left < 0 || top < 0 || left + size > shot.w as i32 || top + size > shot.h as i32 {
+                return None;
+            }
+            *slot = feature(&shot.px, shot.w, left as usize, top as usize, size as usize);
+        }
+    }
+    Some(out)
+}
+
+/// Busca el marcador en toda la captura, sin saber nada de antes: sus 10 retratos forman siempre
+/// una rejilla de 2×5 con distancias fijas, y cada retrato es un círculo más claro que el fondo
+/// oscuro del marcador que lo rodea. Devuelve el desplazamiento desde el centro (1080 p) y la
+/// puntuación (contraste medio retrato/fondo), o None si no hay marcador visible.
+fn find_board(shot: &Shot) -> Option<((f32, f32), f32)> {
+    let scale = (shot.h as f32 / 1080.0).max(0.5);
+    let (w, h) = (shot.w, shot.h);
+    // Imagen integral de la luminancia: media de cualquier rectángulo en tiempo constante.
+    let mut integral = vec![0u64; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = 0u64;
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let p = &shot.px[i..i + 3];
+            row += (p[0] as u64 * 29 + p[1] as u64 * 150 + p[2] as u64 * 77) >> 8;
+            integral[(y + 1) * (w + 1) + x + 1] = integral[y * (w + 1) + x + 1] + row;
+        }
+    }
+    // Media de un rectángulo dado en unidades de 1080 p relativas al centro de la pantalla.
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let mean = |x0: f32, y0: f32, x1: f32, y1: f32| -> Option<f32> {
+        let px = |v: f32, c: f32| (c + v * scale).round() as i64;
+        let (a, b, c, d) = (px(x0, cx), px(y0, cy), px(x1, cx), px(y1, cy));
+        if a < 0 || b < 0 || c > w as i64 || d > h as i64 || c <= a || d <= b {
+            return None;
+        }
+        let (a, b, c, d) = (a as usize, b as usize, c as usize, d as usize);
+        let at = |x: usize, y: usize| integral[y * (w + 1) + x] as i64;
+        let sum = at(c, d) - at(a, d) - at(c, b) + at(a, b);
+        Some(sum as f32 / ((c - a) * (d - b)) as f32)
+    };
+    // Contraste de un retrato centrado en (x, y): su parte alta frente al fondo de encima y de
+    // los lados (abajo están los indicadores de nivel y a la izquierda los hechizos).
+    let portrait = |x: f32, y: f32| -> Option<f32> {
+        let inside = mean(x - 12.0, y - 16.0, x + 12.0, y + 4.0)?;
+        let above = mean(x - 12.0, y - 36.0, x + 12.0, y - 30.0)?;
+        let left = mean(x - 34.0, y - 18.0, x - 29.0, y - 4.0)?;
+        let right = mean(x + 29.0, y - 18.0, x + 34.0, y - 4.0)?;
+        // El marcador tiene un fondo azul muy oscuro: si alrededor no lo es, no es un retrato.
+        let around = above.max(left).max(right);
+        if around > BOARD_BG_MAX {
+            return Some(-100.0);
+        }
+        Some(inside - around)
+    };
+    // Rejilla de 2×5 elementos claros sobre fondo oscuro: (media, peor).
+    let grid = |ox: f32, oy: f32| -> Option<(f32, f32)> {
+        let mut total = 0.0;
+        let mut worst = f32::MAX;
+        for px in PORTRAIT_X {
+            for row in 0..5 {
+                let s = portrait(px + ox, BOARD_ROW0_Y + PORTRAIT_CY + row as f32 * BOARD_ROW_H + oy)?;
+                total += s;
+                worst = worst.min(s);
+            }
+        }
+        Some((total / 10.0, worst))
+    };
+    // Los retratos y, 420 unidades a la derecha, los abalorios (amarillos) forman la misma rejilla.
+    // Exigir las dos evita confundir una con la otra.
+    let score = |ox: f32, oy: f32| -> Option<f32> {
+        let (mean, worst) = grid(ox, oy)?;
+        let (trinkets, _) = grid(ox + TRINKET_DX, oy)?;
+        // Todos los retratos tienen que destacar; uno sin contraste descarta la posición.
+        Some(mean + worst + trinkets.min(mean))
+    };
+    let (half_w, half_h) = (w as f32 / 2.0 / scale, h as f32 / 2.0 / scale);
+    let mut best: Option<((f32, f32), f32)> = None;
+    let consider = |ox: f32, oy: f32, best: &mut Option<((f32, f32), f32)>| {
+        if let Some(sc) = score(ox, oy) {
+            if best.is_none_or(|(_, b)| sc > b) {
+                *best = Some(((ox, oy), sc));
+            }
+        }
+    };
+    let mut oy = -half_h;
+    while oy <= half_h {
+        let mut ox = -half_w;
+        while ox <= half_w {
+            consider(ox, oy, &mut best);
+            ox += 3.0;
+        }
+        oy += 3.0;
+    }
+    let ((bx, by), coarse) = best.filter(|(_, sc)| *sc >= BOARD_MIN_CONTRAST)?;
+    // Ajuste fino con los bordes de cada círculo (fondo oscuro fuera, retrato claro dentro).
+    let edges = |ox: f32, oy: f32| -> Option<f32> {
+        let mut total = 0.0;
+        for px in PORTRAIT_X {
+            for row in 0..5 {
+                let (x, y) = (px + ox, BOARD_ROW0_Y + PORTRAIT_CY + row as f32 * BOARD_ROW_H + oy);
+                total += mean(x - 8.0, y - 23.0, x + 8.0, y - 19.0)? - mean(x - 8.0, y - 30.0, x + 8.0, y - 27.0)?;
+                total += mean(x - 23.0, y - 6.0, x - 19.0, y + 2.0)? - mean(x - 30.0, y - 6.0, x - 27.0, y + 2.0)?;
+                total += mean(x + 19.0, y - 6.0, x + 23.0, y + 2.0)? - mean(x + 27.0, y - 6.0, x + 30.0, y + 2.0)?;
+            }
+        }
+        Some(total)
+    };
+    let mut fine = ((bx, by), f32::MIN);
+    for i in -12..=12 {
+        for j in -12..=12 {
+            let o = (bx + i as f32 * 0.5, by + j as f32 * 0.5);
+            if let Some(e) = edges(o.0, o.1) {
+                if e > fine.1 {
+                    fine = (o, e);
+                }
+            }
+        }
+    }
+    Some((fine.0, coarse))
+}
+
+/// Rasgo de un cuadrado de `size`×`size` píxeles (BGRA) con esquina en (`x0`, `y0`).
+fn feature(px: &[u8], stride_px: usize, x0: usize, y0: usize, size: usize) -> Feature {
+    let mut f = vec![0f32; GRID * GRID];
+    let mut n = vec![0u32; GRID * GRID];
+    for y in 0..size {
+        for x in 0..size {
+            let i = ((y0 + y) * stride_px + x0 + x) * 4;
+            let Some(p) = px.get(i..i + 3) else { continue };
+            let lum = 0.114 * p[0] as f32 + 0.587 * p[1] as f32 + 0.299 * p[2] as f32;
+            let cell = (y * GRID / size) * GRID + x * GRID / size;
+            f[cell] += lum;
+            n[cell] += 1;
+        }
+    }
+    for (v, c) in f.iter_mut().zip(&n) {
+        *v /= (*c).max(1) as f32;
+    }
+    let mean = f.iter().sum::<f32>() / f.len() as f32;
+    let sd = (f.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / f.len() as f32).sqrt().max(1.0);
+    f.iter().map(|v| (v - mean) / sd).collect()
+}
+
+fn distance(a: &Feature, b: &Feature) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return f32::MAX / 16.0;
+    }
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32
+}
+
+/// Todas las permutaciones de 0..n (n ≤ 5: como mucho 120).
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![vec![]];
+    }
+    let mut out = Vec::new();
+    for p in permutations(n - 1) {
+        for i in 0..=p.len() {
+            let mut q = p.clone();
+            q.insert(i, n - 1);
+            out.push(q);
+        }
+    }
+    out
+}
+
+/// Asigna cada fila mostrada al jugador cuyo retrato guardado se le parece más (asignación de
+/// coste mínimo). En empates (p. ej. varios rivales aún sin ver, todos con "?") se queda con el
+/// orden actual (`current`). Devuelve el orden y la distancia de cada fila a su jugador.
+fn assign(rows: &[Feature], templates: &[Feature], current: &[usize]) -> (Vec<usize>, Vec<f32>) {
+    let n = rows.len().min(templates.len());
+    let cost = |p: &Vec<usize>| {
+        p.iter()
+            .enumerate()
+            .map(|(r, &t)| distance(&rows[r], &templates[t]) + if current.get(r) == Some(&t) { 0.0 } else { 0.01 })
+            .sum::<f32>()
+    };
+    let best = permutations(n).into_iter().min_by(|a, b| cost(a).total_cmp(&cost(b))).unwrap_or_default();
+    let d = best.iter().enumerate().map(|(r, &t)| distance(&rows[r], &templates[t])).collect();
+    (best, d)
+}
+
+/// Localiza el marcador (puede haberse arrastrado) y lee su orden comparando los retratos con
+/// los guardados al abrirlo por primera vez (en el centro y en el orden de la API). `moved`:
+/// desplazamiento del ratón en el último arrastre (1080 p). Devuelve true si algo cambió.
+fn detect_order(g: &mut GameState, area: [i32; 4]) -> bool {
+    let Some(shot) = (unsafe { capture(area) }) else { return false };
+    let Some(templates) = g.templates.as_mut() else {
+        // Primera vez: localizar el marcador y guardar los retratos (en el orden de la API).
+        if let Some((offset, score)) = find_board(&shot) {
+            if let Some(rows) = portraits_at(&shot, offset) {
+                g.templates = Some(rows);
+                g.ids = Some(g.last_ids.clone());
+                g.order = DEFAULT_ORDER;
+                g.offset = offset;
+                debug_log(&format!("retratos guardados en ({:.1}, {:.1}) contraste {score:.1}: {:?}", offset.0, offset.1, g.last_ids), Some(&shot));
+                return true;
+            }
+        }
+        debug_log("marcador no encontrado al guardar retratos", Some(&shot));
+        return false;
+    };
+    let before = (g.order, g.offset);
+    let Some((offset, score)) = find_board(&shot) else {
+        debug_log("marcador no encontrado en la pantalla", Some(&shot));
+        return false;
+    };
+    g.offset = offset;
+    let Some(rows) = portraits_at(&shot, offset) else { return false };
+    for side in 0..2 {
+        let (perm, dist) = assign(&rows[side], &templates[side], &g.order[side]);
+        debug_log(&format!("lado {side}: filas→jugador {perm:?} distancias {dist:.2?}"), None);
+        if perm.len() != 5 {
+            continue;
+        }
+        for (row, &player) in perm.iter().enumerate() {
+            g.order[side][row] = player;
+        }
+        // Actualizar retratos que han cambiado (un "?" que ya se ve, el nivel...): los parecidos
+        // siempre; uno muy distinto solo si es el único del lado (asignado por descarte).
+        let far = dist.iter().filter(|d| **d >= PORTRAIT_SAME).count();
+        for (row, &player) in perm.iter().enumerate() {
+            if dist[row] < PORTRAIT_SAME || far == 1 {
+                templates[side][player] = rows[side][row].clone();
+            }
+        }
+    }
+    debug_log(
+        &format!("marcador en ({:.1}, {:.1}) ajuste {score:.3} · orden {:?} · jugadores {:?}", g.offset.0, g.offset.1, g.order, g.ids),
+        Some(&shot),
+    );
+    (g.order, g.offset) != before
+}
+
+/// Riot ID de los jugadores de cada lado, en el orden de la lista.
+fn side_ids(players: &[Value]) -> [Vec<String>; 2] {
+    let id = |p: &Value| p["riotId"].as_str().or(p["summonerName"].as_str()).unwrap_or_default().to_string();
+    [
+        players.iter().filter(|p| p["team"] == "ORDER").map(id).collect(),
+        players.iter().filter(|p| p["team"] != "ORDER").map(id).collect(),
+    ]
+}
+
+/// Reordena la lista de la API para que cada lado siga el orden de `ids` (el de cuando se
+/// guardaron los retratos). Los jugadores que no estén en `ids` van al final.
+fn align(players: &[Value], ids: Option<&[Vec<String>; 2]>) -> Vec<Value> {
+    let Some(ids) = ids else { return players.to_vec() };
+    let mut out = Vec::new();
+    for (side, order) in ids.iter().enumerate() {
+        let mut team: Vec<&Value> = players.iter().filter(|p| (p["team"] == "ORDER") == (side == 0)).collect();
+        let key = |p: &&Value| {
+            let id = p["riotId"].as_str().or(p["summonerName"].as_str()).unwrap_or_default();
+            order.iter().position(|x| x == id).unwrap_or(usize::MAX)
+        };
+        team.sort_by_key(key);
+        out.extend(team.into_iter().cloned());
+    }
+    out
+}
+
+/// Diagnóstico del marcador: solo si existe el fichero `overlay-debug` en la carpeta de datos.
+/// Anota en el log y guarda la última captura en `overlay-shot.png`.
+fn debug_log(msg: &str, shot: Option<&Shot>) {
+    let dir = crate::log::data_dir();
+    if !dir.join("overlay-debug").exists() {
+        return;
+    }
+    crate::log!("[overlay] {msg}");
+    if let Some(s) = shot {
+        let mut rgba = s.px.clone();
+        for p in rgba.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        if let Some(img) = image::RgbaImage::from_raw(s.w as u32, s.h as u32, rgba) {
+            let _ = img.save(dir.join("overlay-shot.png"));
+        }
+    }
+}
+
+/// Área cliente del juego en pantalla: [x, y, ancho, alto].
+unsafe fn client_rect(game: HWND) -> Option<[i32; 4]> {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if GetClientRect(game, &mut r) == 0 || r.right < 400 || r.bottom < 300 {
+        return None;
+    }
+    let mut p = POINT { x: 0, y: 0 };
+    ClientToScreen(game, &mut p);
+    Some([p.x, p.y, r.right, r.bottom])
+}
+
+/// Coloca y muestra (sin activar) una ventana; repinta si `changed`. `radius` 0 = sin redondear.
+unsafe fn place(hwnd: HWND, rect: [i32; 4], radius: i32, changed: bool) {
+    let [x, y, w, h] = rect;
+    let visible = IsWindowVisible(hwnd) != 0;
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | if visible { 0 } else { SWP_SHOWWINDOW });
+    if changed || !visible {
+        if radius > 0 {
+            SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius), 1);
+        }
+        InvalidateRect(hwnd, null(), 0);
+    }
+}
+
+unsafe fn hide(hwnd: HWND) {
+    if IsWindowVisible(hwnd) != 0 {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+fn scale_of(area: [i32; 4]) -> f32 {
+    (area[3] as f32 / 1080.0).max(0.5)
+}
+
+/// Brillo bronce semitransparente justo encima del botón de subir la habilidad recomendada. Los
+/// botones suben y crecen con la escala del HUD (`hud`, 0–1).
+unsafe fn show_skill(hwnd: HWND, next: Option<usize>, area: [i32; 4], hud: f32) {
+    let Some(k) = next else {
+        hide(hwnd);
+        SKILL.with(|c| c.set((None, c.get().1)));
+        return;
+    };
+    let scale = scale_of(area);
+    let (bw, bh) = (lerp(ARROW_W, hud), lerp(ARROW_H, hud));
+    let cx = area[2] as f32 / 2.0 / scale + ARROW_R_X + (k as f32 - 3.0) * lerp(ARROW_SPACING, hud);
+    let cy = area[3] as f32 / scale - lerp(ARROW_FROM_BOTTOM, hud);
+    let x = area[0] + sf(cx - bw / 2.0, scale);
+    let y = area[1] + sf(cy - bh / 2.0, scale);
+    let changed = SKILL.with(|c| c.replace((Some(k), scale)) != (Some(k), scale));
+    place(hwnd, [x, y, sf(bw, scale), sf(bh, scale)], sc(5, scale), changed);
+}
+
+/// CS/min: arriba a la derecha, debajo del KDA/CS/tiempo del HUD. Siempre visible en partida.
+unsafe fn show_cs(hwnd: HWND, cs: Option<CsView>, area: [i32; 4]) {
+    let Some(v) = cs else {
+        hide(hwnd);
+        CS.with(|c| c.set((None, c.get().1)));
+        return;
+    };
+    let scale = scale_of(area);
+    let (w, h) = (sc(CS_W, scale), sc(CS_H, scale));
+    let x = area[0] + area[2] - w - sc(8, scale);
+    // Debajo de la barra superior derecha del HUD (y del contador de FPS si está activo).
+    let y = area[1] + sc(62, scale);
+    let changed = CS.with(|c| c.replace((Some(v), scale)) != (Some(v), scale));
+    place(hwnd, [x, y, w, h], sc(8, scale), changed);
+}
+
+/// Capa del marcador: cubre el juego (transparente salvo las etiquetas) mientras se pulsa TAB.
+/// `offset`: cuánto se ha arrastrado el marcador desde el centro (1080 p).
+unsafe fn show_board(hwnd: HWND, b: Option<Board>, area: [i32; 4], offset: (f32, f32)) {
+    let Some(b) = b else {
+        hide(hwnd);
+        BOARD.with(|c| c.set((None, c.get().1, c.get().2)));
+        return;
+    };
+    let state = (Some(b), scale_of(area), offset);
+    let changed = BOARD.with(|c| c.replace(state) != state);
+    place(hwnd, area, 0, changed);
+}
+
+// ------------------------------------------------------------------------------------- pintado
+
+fn rgb(r: u8, g: u8, b: u8) -> u32 {
+    r as u32 | (g as u32) << 8 | (b as u32) << 16
+}
+
+const BG: (u8, u8, u8) = (16, 20, 28);
+/// Bronce claro: destaca sobre el verde azulado de las flechas del HUD.
+const BRONZE: (u8, u8, u8) = (255, 170, 60);
+const BLUE: (u8, u8, u8) = (90, 165, 255);
+const RED: (u8, u8, u8) = (235, 85, 85);
+const TEXT: (u8, u8, u8) = (225, 228, 235);
+const DIM: (u8, u8, u8) = (120, 130, 145);
+
+fn c(t: (u8, u8, u8)) -> u32 {
+    rgb(t.0, t.1, t.2)
+}
+
+unsafe fn font(px: i32, bold: bool) -> HFONT {
+    let face = wide("Segoe UI");
+    CreateFontW(
+        px,
+        0,
+        0,
+        0,
+        if bold { FW_BOLD } else { FW_SEMIBOLD } as i32,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET as u32,
+        OUT_DEFAULT_PRECIS as u32,
+        CLIP_DEFAULT_PRECIS as u32,
+        // Sin ClearType: en la capa con color clave los bordes de color se verían.
+        ANTIALIASED_QUALITY as u32,
+        DEFAULT_PITCH as u32,
+        face.as_ptr(),
+    )
+}
+
+/// Procedimiento común: nunca activarse ni recibir clics; fondo `bg` y pintar con `paint`.
+unsafe fn common_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    bg: u32,
+    paint: unsafe fn(HDC),
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => 1,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut full = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            GetClientRect(hwnd, &mut full);
+            let brush = CreateSolidBrush(bg);
+            FillRect(hdc, &full, brush);
+            DeleteObject(brush);
+            SetBkMode(hdc, TRANSPARENT as _);
+            paint(hdc);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn skill_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    common_proc(hwnd, msg, wparam, lparam, c(BRONZE), paint_skill)
+}
+
+unsafe extern "system" fn cs_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    common_proc(hwnd, msg, wparam, lparam, c(BG), paint_cs)
+}
+
+unsafe extern "system" fn board_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    common_proc(hwnd, msg, wparam, lparam, KEY, paint_board)
+}
+
+unsafe fn draw_text(hdc: HDC, text: &str, mut r: RECT, color: (u8, u8, u8), flags: u32) {
+    SetTextColor(hdc, c(color));
+    let mut t: Vec<u16> = text.encode_utf16().collect();
+    DrawTextW(hdc, t.as_mut_ptr(), t.len() as i32, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+}
+
+unsafe fn text_width(hdc: HDC, text: &str) -> i32 {
+    let t: Vec<u16> = text.encode_utf16().collect();
+    let mut s = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(hdc, t.as_ptr(), t.len() as i32, &mut s);
+    s.cx
+}
+
+unsafe fn paint_skill(hdc: HDC) {
+    // Todo el botón en bronce; la transparencia (que late) la pone `Ticker::pulse`.
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(WindowFromDC(hdc), &mut r);
+    let bronze = CreateSolidBrush(c(BRONZE));
+    FillRect(hdc, &r, bronze);
+    DeleteObject(bronze);
+}
+
+/// "CS 6.8/min  −0.3  Esmeralda 7.1"
+unsafe fn paint_cs(hdc: HDC) {
+    let (Some(v), scale) = CS.with(|c| c.get()) else { return };
+    let s = |x: i32| sc(x, scale);
+    let f = font(s(18), true);
+    let old = SelectObject(hdc, f);
+    let row = |x: i32| RECT { left: x, top: 0, right: s(CS_W), bottom: s(CS_H) };
+    let mut x = s(10);
+    let head = format!("CS {:.1}/min", v.per_min);
+    draw_text(hdc, &head, row(x), TEXT, 0);
+    x += text_width(hdc, &head) + s(10);
+    if let Some((ref_cs, tier)) = v.bench {
+        let d = v.per_min - ref_cs;
+        let (txt, color) = if d >= 0.0 { (format!("+{d:.1}"), BLUE) } else { (format!("−{:.1}", -d), RED) };
+        draw_text(hdc, &txt, row(x), color, 0);
+        x += text_width(hdc, &txt) + s(8);
+        draw_text(hdc, &format!("{} {ref_cs:.1}", benchmark::TIER_NAMES[tier]), row(x), DIM, 0);
+    }
+    SelectObject(hdc, old);
+    DeleteObject(f);
+}
+
+/// Una etiqueta por jugador bajo su KDA: moneda + "+1.2k" (azul) o "−850" (rojo).
+unsafe fn paint_board(hdc: HDC) {
+    let (Some(b), scale, (ox, oy)) = BOARD.with(|c| c.get()) else { return };
+    let s = |v: i32| sc(v, scale);
+    let mut full = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    GetClientRect(WindowFromDC(hdc), &mut full);
+    let (cx, cy) = (full.right / 2 + sf(ox, scale), full.bottom / 2 + sf(oy, scale));
+    let f = font(sf(13.0, scale), true);
+    let old_font = SelectObject(hdc, f);
+    let bg = CreateSolidBrush(c(BG));
+    let coin_brush = CreateSolidBrush(rgb(232, 190, 70));
+    let rim = CreatePen(PS_SOLID, 1, rgb(160, 115, 30));
+    for (t, team) in b.iter().enumerate() {
+        for (row, diff) in team.iter().enumerate() {
+            let Some(d) = *diff else { continue };
+            let top = cy + sf(BOARD_ROW0_Y + row as f32 * BOARD_ROW_H + BOARD_BELOW, scale);
+            let left = cx + sf(BOARD_KDA_X[t] - LABEL_W / 2.0, scale);
+            let r = RECT { left, top, right: left + sf(LABEL_W, scale), bottom: top + sf(LABEL_H, scale) };
+            FillRect(hdc, &r, bg);
+            let coin = s(10);
+            let ccy = top + sf(LABEL_H, scale) / 2;
+            let ob = SelectObject(hdc, coin_brush);
+            let op = SelectObject(hdc, rim);
+            Ellipse(hdc, left + s(5), ccy - coin / 2, left + s(5) + coin, ccy + coin / 2 + 1);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            let (sign, color) = match d {
+                d if d > 0 => ("+", BLUE),
+                d if d < 0 => ("−", RED),
+                _ => ("", TEXT),
+            };
+            let tr = RECT { left: left + s(5) + coin + s(4), ..r };
+            draw_text(hdc, &format!("{sign}{}", kilo(d)), tr, color, 0);
+        }
+    }
+    SelectObject(hdc, old_font);
+    DeleteObject(f);
+    DeleteObject(bg);
+    DeleteObject(coin_brush);
+    DeleteObject(rim);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn order() -> Vec<String> {
+        "Q E W Q Q R Q E Q E R E E W W".split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn follows_order() {
+        assert_eq!(next_skill(&order(), 1, [0, 0, 0, 0]), Some(0));
+        assert_eq!(next_skill(&order(), 2, [1, 0, 0, 0]), Some(2));
+        assert_eq!(next_skill(&order(), 6, [3, 1, 1, 0]), Some(3));
+        // Sin puntos libres no se muestra nada.
+        assert_eq!(next_skill(&order(), 3, [1, 1, 1, 0]), None);
+    }
+
+    #[test]
+    fn adapts_to_deviation_and_limits() {
+        // Subió W en vez de E a nivel 2: sigue pidiendo E.
+        assert_eq!(next_skill(&order(), 3, [1, 1, 0, 0]), Some(2));
+        // Q a 3 requiere nivel 5: a nivel 4 toca la siguiente del orden que sí se puede (W).
+        assert_eq!(next_skill(&order(), 4, [2, 0, 1, 0]), Some(1));
+        // Orden vacío: R si se puede, si no prioridad por defecto.
+        assert_eq!(next_skill(&[], 6, [2, 2, 1, 0]), Some(3));
+        assert_eq!(next_skill(&[], 1, [0, 0, 0, 0]), Some(0));
+    }
+
+    /// Localiza el marcador en capturas reales a pantalla completa. `BP_SHOTS` = lista separada
+    /// por ';' de `ruta=dx,dy` (desplazamiento esperado en 1080 p, aproximado).
+    /// `BP_SHOTS=... cargo test find_board_real -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn find_board_real_screenshots() {
+        for item in std::env::var("BP_SHOTS").expect("BP_SHOTS").split(';') {
+            let (path, exp) = item.rsplit_once('=').unwrap();
+            let (ex, ey) = exp.split_once(',').unwrap();
+            let (ex, ey): (f32, f32) = (ex.parse().unwrap(), ey.parse().unwrap());
+            let img = image::open(path).unwrap().to_rgba8();
+            let (w, h) = (img.width() as usize, img.height() as usize);
+            let mut px = img.into_raw();
+            for p in px.as_chunks_mut::<4>().0 {
+                p.swap(0, 2);
+            }
+            let shot = Shot { px, w, h };
+            let t0 = std::time::Instant::now();
+            let found = find_board(&shot);
+            println!("{path}: {found:?} en {:?}", t0.elapsed());
+            let ((ox, oy), _) = found.expect("marcador no encontrado");
+            assert!((ox - ex).abs() < 4.0 && (oy - ey).abs() < 4.0, "esperado ({ex}, {ey})");
+        }
+    }
+
+    #[test]
+    fn align_keeps_identity_when_api_order_changes() {
+        let p = |team: &str, id: &str| json!({"team": team, "riotId": id});
+        let first = vec![p("ORDER", "a"), p("ORDER", "b"), p("CHAOS", "x")];
+        let ids = side_ids(&first);
+        let later = vec![p("CHAOS", "x"), p("ORDER", "b"), p("ORDER", "a")];
+        let aligned = align(&later, Some(&ids));
+        let names: Vec<&str> = aligned.iter().map(|v| v["riotId"].as_str().unwrap()).collect();
+        assert_eq!(names, ["a", "b", "x"]);
+    }
+
+    #[test]
+    fn assignment_follows_portraits() {
+        // Retratos guardados de 5 jugadores; el marcador muestra al 0 y al 3 intercambiados.
+        let t: Vec<Feature> = (0..5).map(|i| (0..64).map(|j| ((i * 7 + j * 3) % 11) as f32).collect()).collect();
+        let rows = vec![t[3].clone(), t[1].clone(), t[2].clone(), t[0].clone(), t[4].clone()];
+        let (perm, d) = assign(&rows, &t, &[0, 1, 2, 3, 4]);
+        assert_eq!(perm, vec![3, 1, 2, 0, 4]);
+        assert!(d.iter().all(|x| *x == 0.0));
+        // Retratos idénticos ("?"): se mantiene el orden actual.
+        let q: Vec<Feature> = vec![t[0].clone(); 5];
+        assert_eq!(assign(&q, &q, &[4, 3, 2, 1, 0]).0, vec![4, 3, 2, 1, 0]);
+        assert_eq!(permutations(5).len(), 120);
+    }
+
+    #[test]
+    fn gold_vs_lane_opponent() {
+        let prices: HashMap<i64, i64> = [(1055, 450), (3006, 1100), (2003, 50)].into_iter().collect();
+        let players = vec![
+            json!({"team": "ORDER", "position": "TOP", "items": [{"itemID": 1055, "count": 1}, {"itemID": 2003, "count": 3}]}),
+            json!({"team": "ORDER", "position": "MIDDLE", "items": [{"itemID": 3006, "count": 1}]}),
+            json!({"team": "CHAOS", "position": "MIDDLE", "items": [{"itemID": 1055, "count": 1}]}),
+            json!({"team": "CHAOS", "position": "TOP", "items": [{"itemID": 3006, "count": 1}]}),
+            json!({"team": "CHAOS", "position": "JUNGLE", "items": []}),
+        ];
+        // Cada fila contra la misma fila del otro lado, sin mirar roles.
+        let b = board(&players, &prices, &DEFAULT_ORDER);
+        assert_eq!(b[0][0], Some(600 - 450)); // fila 1: top azul vs mid rojo
+        assert_eq!(b[1][0], Some(450 - 600));
+        assert_eq!(b[0][1], None); // fila 2: 1100 vs 1100 = 0, sin etiqueta
+        // Jungla roja sin objetos y sin nadie enfrente: sin etiqueta.
+        assert_eq!(b[1][2], None);
+        assert_eq!(b[0][2], None);
+        // Reordenado: el top rojo sube a la fila 1 y pasa a compararse con el top azul.
+        let mut order = DEFAULT_ORDER;
+        order[1].swap(0, 1);
+        let r = board(&players, &prices, &order);
+        assert_eq!(r[0][0], Some(600 - 1100));
+        assert_eq!(r[1][0], Some(1100 - 600));
+        assert_eq!(r[1][1], Some(450 - 1100));
+        // Memoria: el rival deja de verse (lista vacía) pero conserva sus últimos objetos.
+        let mut mem = HashMap::new();
+        let first = vec![json!({"team": "CHAOS", "riotId": "a#1", "items": [{"itemID": 1055, "count": 1}]})];
+        remember_items(&mut mem, &first);
+        let later = vec![json!({"team": "CHAOS", "riotId": "a#1", "items": []})];
+        assert!(seen(&remember_items(&mut mem, &later)[0]));
+        // Diferencia 0 o solo el abalorio (precio 0): sin etiqueta.
+        let same = vec![
+            json!({"team": "ORDER", "position": "TOP", "items": [{"itemID": 1055, "price": 450, "count": 1}]}),
+            json!({"team": "CHAOS", "position": "TOP", "items": [{"itemID": 1055, "price": 450, "count": 1}]}),
+            json!({"team": "ORDER", "position": "MIDDLE", "items": [{"itemID": 3340, "price": 0, "count": 1}]}),
+            json!({"team": "CHAOS", "position": "MIDDLE", "items": [{"itemID": 1055, "price": 450, "count": 1}]}),
+        ];
+        let z = board(&same, &prices, &DEFAULT_ORDER);
+        assert_eq!((z[0][0], z[1][0], z[0][1], z[1][1]), (None, None, None, None));
+        assert_eq!(kilo(-850), "850");
+        assert_eq!(kilo(1250), "1.2k");
+        assert_eq!(kilo(12_400), "12k");
+    }
+}

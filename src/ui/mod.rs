@@ -1,0 +1,922 @@
+//! Ventana de bronzePlanner (proceso aparte: solo existe mientras está abierta).
+
+mod assets;
+mod views;
+mod worker;
+
+use crate::config::Config;
+use crate::import::{self, POSITIONS};
+use crate::opgg::{Build, GameDetail, Profile};
+use crate::win;
+use assets::{champ_icon, Images, StaticData};
+use egui::{vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
+use worker::{Cmd, Load, Player, ProfileView, Shared, State};
+
+const WIDTH: f32 = 400.0;
+// Paleta: fondos casi negros azulados en tres alturas, un solo acento (bronce) y texto en dos
+// niveles. El bronce se reserva para lo activo/importante; los títulos de sección van en gris.
+const BRONZE: Color32 = Color32::from_rgb(214, 140, 66);
+const BRONZE_SOFT: Color32 = Color32::from_rgb(64, 45, 28);
+const CYAN: Color32 = Color32::from_rgb(86, 200, 216);
+const BG: Color32 = Color32::from_rgb(12, 15, 20);
+const PANEL: Color32 = Color32::from_rgb(20, 25, 32);
+const PANEL_HI: Color32 = Color32::from_rgb(28, 34, 43);
+const BORDER: Color32 = Color32::from_rgb(38, 46, 58);
+const TEXT: Color32 = Color32::from_rgb(228, 231, 236);
+const DIM: Color32 = Color32::from_rgb(146, 156, 168);
+const WIN: Color32 = Color32::from_rgb(72, 186, 128);
+const LOSS: Color32 = Color32::from_rgb(226, 88, 88);
+const BLUE_TEAM: Color32 = Color32::from_rgb(70, 130, 230);
+const RED_TEAM: Color32 = Color32::from_rgb(225, 80, 80);
+const LOGO: &[u8] = include_bytes!("../../assets/logo_64.png");
+const REGIONS: [&str; 11] = ["EUW", "EUNE", "NA", "KR", "BR", "LAN", "LAS", "OCE", "TR", "RU", "JP"];
+
+#[derive(PartialEq, Clone, Copy)]
+enum Tab {
+    Build,
+    Game,
+    Profile,
+    Search,
+    Settings,
+}
+
+pub fn run() {
+    if !win::claim_ui() {
+        // Ya hay una ventana abierta: traerla al frente.
+        win::open_ui();
+        return;
+    }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(win::UI_TITLE)
+        .with_inner_size([WIDTH, 720.0])
+        .with_min_inner_size([340.0, 400.0]);
+    // Pegada al lateral derecho del cliente (o al izquierdo si no cabe).
+    if let Some(([x, y, w, h], screen_right)) = win::client_rect() {
+        let px = if x + w + WIDTH <= screen_right { x + w } else { (x - WIDTH).max(0.0) };
+        viewport = viewport.with_position([px, y]).with_inner_size([WIDTH, h]);
+    }
+    if let Ok(img) = image::load_from_memory(LOGO) {
+        let img = img.into_rgba8();
+        let (width, height) = img.dimensions();
+        viewport = viewport.with_icon(egui::IconData { rgba: img.into_raw(), width, height });
+    }
+    let cfg = egui_software_backend::SoftwareBackendAppConfiguration::new().viewport_builder(viewport);
+    let result = egui_software_backend::run_app_with_software_backend(cfg, |ctx| {
+        egui_extras::install_image_loaders(&ctx);
+        style(&ctx);
+        App::new(ctx)
+    });
+    if let Err(e) = result {
+        crate::log::init();
+        crate::log!("No se pudo abrir la ventana: {e:?}");
+    }
+}
+
+fn style(ctx: &egui::Context) {
+    use egui::{FontFamily::Proportional, TextStyle};
+    ctx.global_style_mut(|st| {
+        // Escala tipográfica: el "small" por defecto (~9 px) es ilegible en esta ventana.
+        st.text_styles = [
+            (TextStyle::Heading, FontId::new(19.0, Proportional)),
+            (TextStyle::Body, FontId::new(14.0, Proportional)),
+            (TextStyle::Button, FontId::new(14.0, Proportional)),
+            (TextStyle::Small, FontId::new(12.0, Proportional)),
+            (TextStyle::Monospace, FontId::new(13.0, egui::FontFamily::Monospace)),
+        ]
+        .into();
+        st.spacing.item_spacing = vec2(8.0, 6.0);
+        st.spacing.button_padding = vec2(10.0, 5.0);
+        st.spacing.interact_size.y = 26.0;
+        st.spacing.combo_width = 90.0;
+
+        let v = &mut st.visuals;
+        *v = egui::Visuals::dark();
+        v.panel_fill = BG;
+        v.window_fill = PANEL;
+        v.window_stroke = Stroke::new(1.0_f32, BORDER);
+        v.window_corner_radius = CornerRadius::same(8);
+        v.menu_corner_radius = CornerRadius::same(8);
+        v.extreme_bg_color = Color32::from_rgb(9, 11, 15);
+        v.faint_bg_color = PANEL;
+        v.override_text_color = Some(TEXT);
+        v.selection.bg_fill = BRONZE_SOFT;
+        v.selection.stroke = Stroke::new(1.0_f32, BRONZE);
+        v.hyperlink_color = CYAN;
+        let r = CornerRadius::same(6);
+        let w = &mut v.widgets;
+        w.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        w.inactive.weak_bg_fill = PANEL_HI;
+        w.inactive.bg_fill = PANEL_HI;
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        w.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        w.hovered.weak_bg_fill = Color32::from_rgb(36, 43, 54);
+        w.hovered.bg_fill = Color32::from_rgb(36, 43, 54);
+        w.hovered.bg_stroke = Stroke::new(1.0_f32, BRONZE.gamma_multiply(0.7));
+        w.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        w.active.weak_bg_fill = BRONZE_SOFT;
+        w.active.bg_fill = BRONZE_SOFT;
+        w.active.bg_stroke = Stroke::new(1.0_f32, BRONZE);
+        w.open.weak_bg_fill = PANEL_HI;
+        for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            s.corner_radius = r;
+            s.expansion = 0.0;
+        }
+    });
+}
+
+// ------------------------------------------------------------------ componentes
+
+/// Tarjeta: superficie elevada con borde fino, título en versalitas grises y contenido.
+fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(4.0);
+    let r = egui::Frame::NONE
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(10)
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            // Margen para la barra de desplazamiento, que se dibuja encima del contenido.
+            ui.set_width(ui.available_width() - 6.0);
+            if !title.is_empty() {
+                ui.label(RichText::new(title.to_uppercase()).size(11.5).strong().color(DIM).extra_letter_spacing(0.8));
+                ui.add_space(4.0);
+            }
+            add(ui)
+        });
+    ui.add_space(6.0);
+    r.inner
+}
+
+/// Interruptor tipo "switch" con texto y ayuda opcional. Devuelve true si cambió.
+/// Mano en todo lo que se puede pulsar (botones, pestañas, filas, nombres, desplegables...).
+/// Se fija al principio del frame con los widgets bajo el puntero del frame anterior; los campos
+/// de texto y demás widgets que eligen su propio cursor lo sobrescriben después.
+fn pointer_on_clickable(ctx: &egui::Context) {
+    let hovered: Vec<egui::Id> = ctx.viewport(|v| v.interact_widgets.hovered.iter().copied().collect());
+    let clickable = hovered
+        .into_iter()
+        .filter_map(|id| ctx.read_response(id))
+        .any(|r| r.enabled() && r.sense.senses_click() && !r.sense.senses_drag());
+    if clickable {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
+fn toggle(ui: &mut egui::Ui, on: &mut bool, text: &str, hint: &str) -> bool {
+    let resp = ui
+        .horizontal(|ui| {
+            let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
+            let t = ui.ctx().animate_bool(resp.id, *on);
+            let p = ui.painter();
+            let track = if *on { BRONZE } else { Color32::from_rgb(52, 60, 74) };
+            p.rect_filled(rect, 10.0, track);
+            let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
+            p.circle_filled(egui::pos2(x, rect.center().y), 7.5, TEXT);
+            let label = ui.add(egui::Label::new(text).selectable(false).sense(Sense::click()));
+            let clicked = resp.clicked() || label.clicked();
+            if clicked {
+                *on = !*on;
+            }
+            (clicked, label)
+        })
+        .inner;
+    if !hint.is_empty() {
+        resp.1.on_hover_text(hint);
+    }
+    resp.0
+}
+
+/// Botón principal (bronce relleno).
+fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+    let fill = if enabled { BRONZE } else { PANEL_HI };
+    let color = if enabled { Color32::from_rgb(20, 14, 8) } else { DIM };
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(text).strong().color(color)).fill(fill).corner_radius(6).min_size(vec2(0.0, 28.0)),
+    )
+}
+
+/// Control segmentado: fila de opciones con la activa resaltada. Devuelve la pulsada.
+fn segmented<'a>(ui: &mut egui::Ui, options: &[(&'a str, &str)], current: &str) -> Option<&'a str> {
+    let mut picked = None;
+    egui::Frame::NONE.fill(Color32::from_rgb(14, 18, 24)).corner_radius(8).inner_margin(Margin::same(3)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() / options.len() as f32 - 2.0).max(30.0);
+            for (value, label) in options {
+                let on = *value == current;
+                let text = RichText::new(*label).size(13.0).color(if on { TEXT } else { DIM });
+                let b = egui::Button::new(if on { text.strong() } else { text })
+                    .fill(if on { PANEL_HI } else { Color32::TRANSPARENT })
+                    .stroke(if on { Stroke::new(1.0_f32, BRONZE.gamma_multiply(0.8)) } else { Stroke::NONE })
+                    .corner_radius(6)
+                    .min_size(vec2(w, 26.0));
+                if ui.add(b).clicked() && !on {
+                    picked = Some(*value);
+                }
+            }
+        });
+    });
+    picked
+}
+
+/// Tecla dibujada (para D/F, Q/W/E/R).
+fn keycap(ui: &mut egui::Ui, key: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 4.0, PANEL_HI);
+    p.rect_stroke(r, 4.0, Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
+    p.text(r.center(), Align2::CENTER_CENTER, key, FontId::proportional(12.0), TEXT);
+}
+
+struct App {
+    shared: Shared,
+    tx: Sender<Cmd>,
+    images: Images,
+    tab: Tab,
+    cfg: Config,
+    last_phase: String,
+    search_text: String,
+    search_region: String,
+    /// Partidas del historial desplegadas (por id) y cuáles se ven en modo "Rendimiento".
+    expanded: HashSet<String>,
+    performance: HashSet<String>,
+    /// Posición x de las columnas (medida al dibujar las filas) para alinear las cabeceras.
+    live_cols: Vec<f32>,
+    detail_cols: Vec<f32>,
+    /// Fuentes de Windows para nombres en coreano / japonés / chino, cargadas solo si hacen falta.
+    fonts: egui::FontDefinitions,
+    fonts_loaded: HashSet<&'static str>,
+}
+
+/// ¿Necesita este carácter la fuente de respaldo?
+type NeedsFont = fn(char) -> bool;
+
+/// Fuentes del sistema de respaldo: (fichero, ¿hace falta para este carácter?).
+const FALLBACK_FONTS: [(&str, NeedsFont); 2] = [
+    ("malgun.ttf", |c| matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)),
+    ("msgothic.ttc", |c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF)),
+];
+
+impl App {
+    /// Carga las fuentes de respaldo que necesiten los textos visibles (una sola vez cada una).
+    fn ensure_fonts(&mut self, ctx: &egui::Context, s: &Snapshot) {
+        let mut texts: Vec<&str> = s.players.iter().map(|p| p.game_name.as_str()).collect();
+        for v in [&s.search, &s.own].into_iter().flatten() {
+            if let Load::Ok(v) = v {
+                texts.push(&v.profile.game_name);
+            }
+        }
+        for d in s.details.values() {
+            if let Load::Ok(d) = d {
+                texts.extend(d.teams.iter().flat_map(|t| t.players.iter().flat_map(|p| [p.game_name.as_str(), p.tag_line.as_str()])));
+            }
+        }
+        let mut changed = false;
+        for (file, needs) in FALLBACK_FONTS {
+            if self.fonts_loaded.contains(file) || !texts.iter().any(|t| t.chars().any(needs)) {
+                continue;
+            }
+            self.fonts_loaded.insert(file);
+            let Ok(bytes) = std::fs::read(format!(r"C:\Windows\Fonts\{file}")) else { continue };
+            self.fonts.font_data.insert(file.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                self.fonts.families.entry(family).or_default().push(file.to_string());
+            }
+            changed = true;
+        }
+        if changed {
+            ctx.set_fonts(self.fonts.clone());
+        }
+    }
+
+    fn new(ctx: egui::Context) -> Self {
+        let shared: Shared = Default::default();
+        let (tx, rx) = channel();
+        worker::spawn(shared.clone(), ctx.clone(), rx);
+        let cfg = Config::load();
+        if !cfg.own_riot_id.is_empty() {
+            let _ = tx.send(Cmd::LoadOwn);
+        }
+        // Solo para capturas de pantalla (README): pestaña inicial y búsqueda de un perfil público.
+        // BP_UI_TAB=build|partida|perfil|buscar|ajustes  BP_UI_SEARCH=Nombre#TAG@REGION
+        let tab = match std::env::var("BP_UI_TAB").unwrap_or_default().as_str() {
+            "partida" => Tab::Game,
+            "perfil" => Tab::Profile,
+            "buscar" => Tab::Search,
+            "ajustes" => Tab::Settings,
+            _ => Tab::Build,
+        };
+        let mut search_text = String::new();
+        let mut search_region = cfg.region.clone();
+        if let Ok(q) = std::env::var("BP_UI_SEARCH") {
+            if let Some((id, region)) = q.rsplit_once('@') {
+                if let Some((name, tag)) = id.split_once('#') {
+                    search_text = id.to_string();
+                    search_region = region.to_string();
+                    let _ = tx.send(Cmd::Search { name: name.into(), tag: tag.into(), region: region.into() });
+                }
+            }
+        }
+        Self {
+            shared,
+            tx,
+            images: Images::new(ctx),
+            tab,
+            search_region,
+            cfg,
+            last_phase: String::new(),
+            search_text,
+            expanded: HashSet::new(),
+            performance: HashSet::new(),
+            live_cols: Vec::new(),
+            detail_cols: Vec::new(),
+            fonts: egui::FontDefinitions::default(),
+            fonts_loaded: HashSet::new(),
+        }
+    }
+
+    fn icon(&self, ui: &mut egui::Ui, path: &str, size: f32) -> egui::Response {
+        match self.images.get(path) {
+            Some(bytes) => ui.add(
+                egui::Image::from_bytes(format!("bytes:/{path}"), egui::load::Bytes::Shared(bytes))
+                    .fit_to_exact_size(vec2(size, size))
+                    .corner_radius(CornerRadius::same(4)),
+            ),
+            None => {
+                let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+                ui.painter().rect_filled(r, 4.0, PANEL);
+                resp
+            }
+        }
+    }
+
+    /// Icono por id en una tabla de datos (objetos, hechizos, runas), con su nombre al pasar el ratón.
+    fn entry_icon(&self, ui: &mut egui::Ui, map: &HashMap<i64, assets::Entry>, id: i64, size: f32) {
+        let e = map.get(&id);
+        let r = self.icon(ui, e.map(|e| e.icon.as_str()).unwrap_or(""), size);
+        if let Some(e) = e {
+            r.on_hover_text(&e.name);
+        }
+    }
+
+    fn save_cfg(&self) {
+        self.cfg.save();
+    }
+
+    /// Riot ID propio: el configurado o, si no hay, el de la cuenta abierta en el cliente.
+    fn is_own(&self, s: &Snapshot, riot_id: &str) -> bool {
+        let own = if self.cfg.own_riot_id.is_empty() {
+            s.client_riot_id.clone().unwrap_or_default()
+        } else {
+            self.cfg.own_riot_id.clone()
+        };
+        !own.is_empty() && own.eq_ignore_ascii_case(riot_id)
+    }
+}
+
+impl egui_software_backend::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _backend: &mut egui_software_backend::SoftwareBackend) {
+        // Copia del estado para no bloquear al hilo de datos mientras se dibuja.
+        let s = {
+            let g = self.shared.lock().unwrap();
+            Snapshot::from(&g)
+        };
+        self.ensure_fonts(&ui.ctx().clone(), &s);
+        pointer_on_clickable(ui.ctx());
+        if s.phase != self.last_phase {
+            match s.phase.as_str() {
+                "ChampSelect" => self.tab = Tab::Build,
+                "GameStart" | "InProgress" => self.tab = Tab::Game,
+                _ => {}
+            }
+            self.last_phase = s.phase.clone();
+        }
+
+        egui::Panel::top("header").frame(egui::Frame::NONE.fill(PANEL).inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 0 })).show_inside(
+            ui,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Image::from_bytes("bytes://logo.png", egui::load::Bytes::Static(LOGO))
+                            .fit_to_exact_size(vec2(28.0, 28.0)),
+                    );
+                    ui.label(RichText::new("bronze").size(18.0).strong().color(BRONZE));
+                    ui.add_space(-8.0);
+                    ui.label(RichText::new("Planner").size(18.0).strong().color(TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (txt, color) = if s.connected {
+                            (phase_name(&s.phase), WIN)
+                        } else {
+                            ("Cliente cerrado".to_string(), DIM)
+                        };
+                        status_pill(ui, &txt, color);
+                    });
+                });
+                ui.add_space(8.0);
+                // Pestañas: texto gris, la activa en blanco con subrayado bronce.
+                let tabs = [
+                    (Tab::Build, "Build"),
+                    (Tab::Game, "Partida"),
+                    (Tab::Profile, "Perfil"),
+                    (Tab::Search, "Buscar"),
+                    (Tab::Settings, "Ajustes"),
+                ];
+                let w = ui.available_width() / tabs.len() as f32;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (t, name) in tabs {
+                        let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+                        let on = self.tab == t;
+                        let color = if on { TEXT } else if resp.hovered() { Color32::from_rgb(196, 202, 210) } else { DIM };
+                        let font = FontId::proportional(14.0);
+                        ui.painter().text(r.center() - vec2(0.0, 2.0), Align2::CENTER_CENTER, name, font, color);
+                        if on {
+                            let line = egui::Rect::from_min_max(
+                                egui::pos2(r.center().x - 18.0, r.bottom() - 3.0),
+                                egui::pos2(r.center().x + 18.0, r.bottom()),
+                            );
+                            ui.painter().rect_filled(line, 2.0, BRONZE);
+                        }
+                        if resp.clicked() {
+                            self.tab = t;
+                        }
+                    }
+                });
+            },
+        );
+
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BG).inner_margin(Margin::same(10))).show_inside(ui, |ui| {
+            ui.painter().hline(ui.max_rect().x_range(), ui.max_rect().top() - 10.0, Stroke::new(1.0_f32, BORDER));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
+                Tab::Build => self.build_tab(ui, &s),
+                Tab::Game => self.game_tab(ui, &s),
+                Tab::Profile => self.own_tab(ui, &s),
+                Tab::Search => self.search_tab(ui, &s),
+                Tab::Settings => self.settings_tab(ui, &s),
+            });
+        });
+    }
+}
+
+/// Copia de lo que la interfaz necesita del estado compartido.
+struct Snapshot {
+    connected: bool,
+    phase: String,
+    client_riot_id: Option<String>,
+    data: Option<Arc<StaticData>>,
+    champ: Option<worker::ChampView>,
+    build: Option<Load<Build>>,
+    support_item: Option<i64>,
+    import_msg: Option<(bool, String)>,
+    players: Vec<Player>,
+    profiles: HashMap<String, Load<Profile>>,
+    search: Option<Load<ProfileView>>,
+    own: Option<Load<ProfileView>>,
+    details: HashMap<String, Load<GameDetail>>,
+}
+
+impl Snapshot {
+    fn from(s: &State) -> Self {
+        Self {
+            connected: s.connected,
+            phase: s.phase.clone(),
+            client_riot_id: s.client_riot_id.clone(),
+            data: s.data.clone(),
+            champ: s.champ.clone(),
+            build: s.build.clone(),
+            support_item: s.support_item,
+            import_msg: s.import_msg.clone(),
+            players: s.players.clone(),
+            profiles: s
+                .players
+                .iter()
+                .filter_map(|p| Some((p.riot_id(), s.profiles.get(&p.riot_id())?.clone())))
+                .collect(),
+            search: s.search.clone(),
+            own: s.own.clone(),
+            details: s.details.clone(),
+        }
+    }
+}
+
+fn phase_name(p: &str) -> String {
+    match p {
+        "None" | "" => "Cliente conectado",
+        "Lobby" => "En sala",
+        "Matchmaking" => "Buscando partida",
+        "ReadyCheck" => "Partida encontrada",
+        "ChampSelect" => "Selección de campeón",
+        "GameStart" | "InProgress" => "En partida",
+        "Reconnect" => "Reconectando",
+        "WaitingForStats" | "PreEndOfGame" | "EndOfGame" => "Fin de partida",
+        other => other,
+    }
+    .to_string()
+}
+
+fn pos_name(p: &str) -> &'static str {
+    match p {
+        "top" => "Top",
+        "jungle" => "Jungla",
+        "mid" => "Mid",
+        "adc" => "ADC",
+        "support" => "Support",
+        _ => "",
+    }
+}
+
+/// Título de sección suelto (fuera de tarjeta): versalitas grises con una línea fina.
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title.to_uppercase()).size(11.5).strong().color(DIM).extra_letter_spacing(0.8));
+        let y = ui.min_rect().center().y;
+        let x0 = ui.min_rect().right() + 6.0;
+        let x1 = ui.max_rect().right();
+        if x1 > x0 {
+            ui.painter().hline(x0..=x1, y, Stroke::new(1.0_f32, BORDER));
+        }
+    });
+    ui.add_space(4.0);
+}
+
+/// Estado del cliente: punto de color y texto dentro de una cápsula (ajustada al texto).
+fn status_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let font = FontId::proportional(12.0);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let size = vec2(galley.size().x + 30.0, 24.0);
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 12.0, color.gamma_multiply(0.12));
+    p.rect_stroke(r, 12.0, Stroke::new(1.0_f32, color.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+    p.circle_filled(egui::pos2(r.left() + 12.0, r.center().y), 3.5, color);
+    p.galley(egui::pos2(r.left() + 21.0, r.center().y - galley.size().y / 2.0), galley, color);
+}
+
+impl App {
+    // ------------------------------------------------------------------ Build
+
+    fn build_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        let Some(c) = &s.champ else {
+            let msg = if !s.connected {
+                "Abre el cliente de LoL para ver la build."
+            } else if s.phase == "ChampSelect" {
+                "Elige un campeón (o haz hover) para ver su build."
+            } else {
+                "La build aparecerá al entrar en la selección de campeón."
+            };
+            empty_state(ui, "Sin campeón", msg);
+            return;
+        };
+        let name = s.data.as_ref().map(|d| d.champ_name(c.id)).unwrap_or_default();
+
+        // Cabecera: campeón, modo/posición, estado e importación.
+        card(ui, "", |ui| {
+            ui.horizontal(|ui| {
+                self.icon(ui, &champ_icon(c.id), 60.0);
+                ui.vertical(|ui| {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(&name).size(21.0).strong());
+                    let mode = match c.mode {
+                        "ranked" => format!("{} · datos de clasificatoria", pos_name(&c.pos)),
+                        "aram" => "ARAM".into(),
+                        "urf" => "URF".into(),
+                        other => other.to_string(),
+                    };
+                    ui.label(RichText::new(mode).color(DIM));
+                    let (txt, color) = if c.locked { ("Bloqueado", WIN) } else { ("En hover", DIM) };
+                    ui.label(RichText::new(txt).size(12.0).color(color));
+                });
+            });
+            if c.mode == "ranked" {
+                ui.add_space(8.0);
+                let opts: Vec<(&str, &str)> = POSITIONS.iter().map(|p| (*p, pos_name(p))).collect();
+                if let Some(p) = segmented(ui, &opts, &c.pos) {
+                    let _ = self.tx.send(Cmd::SetPosition(p.to_string()));
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let can = c.locked && matches!(s.build, Some(Load::Ok(_)));
+                if primary(ui, can, "Importar ahora").on_disabled_hover_text("Bloquea el campeón primero").clicked() {
+                    let _ = self.tx.send(Cmd::Import);
+                }
+                if let Some((ok, msg)) = &s.import_msg {
+                    ui.label(RichText::new(msg).size(12.0).color(if *ok { WIN } else { LOSS }));
+                }
+            });
+        });
+
+        let b = match &s.build {
+            Some(Load::Ok(b)) => b,
+            Some(Load::Err(e)) => {
+                card(ui, "Error", |ui| ui.label(RichText::new(e).color(LOSS)));
+                return;
+            }
+            _ => {
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Cargando build de OP.GG…").color(DIM));
+                });
+                return;
+            }
+        };
+        let Some(data) = s.data.clone() else { return };
+
+        card(ui, "Hechizos", |ui| {
+            ui.horizontal(|ui| {
+                if let Some((d, f)) = import::spell_order(&b.spells, self.cfg.flash_on_f) {
+                    for (key, id) in [("D", d), ("F", f)] {
+                        ui.vertical(|ui| {
+                            self.entry_icon(ui, &data.spells, id, 42.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(11.0);
+                                keycap(ui, key);
+                            });
+                        });
+                    }
+                }
+                // A la derecha: "Destello en [D|F]" (ancho fijo ~170 px).
+                ui.add_space((ui.available_width() - 172.0).max(8.0));
+                ui.label(RichText::new("Destello en").color(DIM));
+                let current = if self.cfg.flash_on_f { "F" } else { "D" };
+                if let Some(k) = segmented_fixed(ui, &[("D", "D"), ("F", "F")], current, 40.0) {
+                    self.cfg.flash_on_f = k == "F";
+                    self.save_cfg();
+                    if c.locked {
+                        let _ = self.tx.send(Cmd::ApplySpells);
+                    }
+                }
+            });
+        });
+
+        if b.perks.len() == 9 {
+            card(ui, "Runas", |ui| {
+                for (style, ids, size) in [
+                    (b.primary_style, &b.perks[0..4], 34.0),
+                    (b.sub_style, &b.perks[4..6], 30.0),
+                    (0, &b.perks[6..9], 22.0),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        if style > 0 {
+                            self.entry_icon(ui, &data.perks, style, 24.0);
+                            ui.add_space(4.0);
+                        } else {
+                            ui.add_space(38.0);
+                        }
+                        for (i, id) in ids.iter().enumerate() {
+                            let sz = if i == 0 && style == b.primary_style { size + 12.0 } else { size };
+                            self.entry_icon(ui, &data.perks, *id, sz);
+                        }
+                    });
+                }
+            });
+        }
+
+        card(ui, "Objetos", |ui| {
+            for (i, (title, ids)) in import::item_blocks(b, s.support_item).into_iter().enumerate() {
+                if ids.is_empty() {
+                    continue;
+                }
+                let title = if i == 0 {
+                    "Iniciales".to_string()
+                } else if i == 1 {
+                    "Núcleo".to_string()
+                } else {
+                    title
+                };
+                ui.horizontal(|ui| {
+                    // Etiqueta en una columna fija para alinear todas las filas.
+                    let (r, _) = ui.allocate_exact_size(vec2(64.0, 36.0), Sense::hover());
+                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, &title, FontId::proportional(12.5), DIM);
+                    let mut counted: Vec<(i64, usize)> = Vec::new();
+                    for id in ids {
+                        match counted.iter_mut().find(|(x, _)| *x == id) {
+                            Some((_, n)) => *n += 1,
+                            None => counted.push((id, 1)),
+                        }
+                    }
+                    for (k, (id, n)) in counted.iter().enumerate() {
+                        if i == 1 && k > 0 {
+                            ui.label(RichText::new("›").size(16.0).color(BRONZE));
+                        }
+                        let e = data.items.get(id);
+                        let r = self.icon(ui, e.map(|e| e.icon.as_str()).unwrap_or(""), 36.0);
+                        if i == 1 {
+                            ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(1.0_f32, BRONZE.gamma_multiply(0.7)), egui::StrokeKind::Outside);
+                        }
+                        if *n > 1 {
+                            ui.painter().text(
+                                r.rect.right_bottom() - vec2(3.0, 1.0),
+                                Align2::RIGHT_BOTTOM,
+                                n.to_string(),
+                                FontId::proportional(13.0),
+                                Color32::WHITE,
+                            );
+                        }
+                        r.on_hover_text(e.map(|e| e.name.as_str()).unwrap_or(""));
+                    }
+                });
+            }
+        });
+
+        if !b.skill_order.is_empty() {
+            card(ui, "Habilidades", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Prioridad").color(DIM));
+                    for (i, k) in import::skill_priority(&b.skill_order).iter().enumerate() {
+                        if i > 0 {
+                            ui.label(RichText::new("›").color(DIM));
+                        }
+                        keycap(ui, k);
+                    }
+                });
+                ui.add_space(6.0);
+                skill_grid(ui, &b.skill_order);
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------ Ajustes
+
+    fn settings_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        let before = self.cfg.clone();
+        card(ui, "Perfil propio", |ui| {
+            ui.label(RichText::new("Se muestra en la pestaña Perfil y se resalta en las partidas.").size(12.0).color(DIM));
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 98.0).max(120.0);
+                ui.add(egui::TextEdit::singleline(&mut self.cfg.own_riot_id).hint_text("Nombre#TAG").desired_width(w));
+                let shown = if self.cfg.own_region.is_empty() { "Región".to_string() } else { self.cfg.own_region.clone() };
+                egui::ComboBox::from_id_salt("own_region").selected_text(shown).width(80.0).show_ui(ui, |ui| {
+                    for r in REGIONS {
+                        ui.selectable_value(&mut self.cfg.own_region, r.to_string(), r);
+                    }
+                });
+            });
+            if let Some(id) = &s.client_riot_id {
+                if ui.button(format!("Usar la cuenta del cliente ({id})")).clicked() {
+                    self.cfg.own_riot_id = id.clone();
+                    self.cfg.own_region = crate::opgg::region(&self.cfg.region);
+                }
+            }
+        });
+
+        card(ui, "Importación automática", |ui| {
+            toggle(ui, &mut self.cfg.import_runes, "Runas", "");
+            toggle(ui, &mut self.cfg.import_items, "Objetos (set en la tienda)", "");
+            toggle(ui, &mut self.cfg.import_spells, "Hechizos de invocador", "");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Destello en");
+                let current = if self.cfg.flash_on_f { "F" } else { "D" };
+                if let Some(k) = segmented_fixed(ui, &[("D", "D"), ("F", "F")], current, 40.0) {
+                    self.cfg.flash_on_f = k == "F";
+                }
+            });
+        });
+
+        card(ui, "Ventana", |ui| {
+            toggle(ui, &mut self.cfg.auto_open, "Abrir sola en la selección de campeón", "");
+        });
+
+        card(ui, "En partida", |ui| {
+            toggle(
+                ui,
+                &mut self.cfg.skill_overlay,
+                "Resaltar qué habilidad subir",
+                "Brillo sobre el botón de subir de nivel. Requiere el juego en modo sin bordes o ventana.",
+            );
+            toggle(
+                ui,
+                &mut self.cfg.gold_overlay,
+                "Oro frente al rival (con TAB)",
+                "Diferencia del valor de los objetos de cada jugador frente al que tiene enfrente en el marcador.",
+            );
+            toggle(
+                ui,
+                &mut self.cfg.cs_overlay,
+                "CS por minuto frente a un rango",
+                "Arriba a la derecha durante la partida. La API del juego actualiza el CS de 10 en 10.",
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Comparar CS con");
+                let label = |t: &str| match crate::benchmark::tier_index(t) {
+                    Some(i) => crate::benchmark::TIER_NAMES[i].to_string(),
+                    None => "2 rangos por encima".to_string(),
+                };
+                egui::ComboBox::from_id_salt("cs_target").selected_text(label(&self.cfg.cs_target)).width(175.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.cfg.cs_target, "auto".to_string(), label("auto"));
+                    for t in crate::benchmark::TIERS {
+                        ui.selectable_value(&mut self.cfg.cs_target, t.to_string(), label(t));
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Actualizar la tabla cada");
+                ui.add(egui::DragValue::new(&mut self.cfg.cs_refresh_days).range(0..=90).suffix(" días"));
+            });
+            let (_, updated) = crate::benchmark::load();
+            let when = match updated {
+                Some(u) => format!("actualizada {}", views::ago_secs(u)),
+                None => "copia incluida (oct. 2026)".to_string(),
+            };
+            ui.label(RichText::new(format!("Tabla de amitilted.com, {when}. 0 días = nunca.")).size(12.0).color(DIM));
+            if ui.small_button("Actualizar ahora").clicked() {
+                std::thread::spawn(|| {
+                    let _ = crate::benchmark::refresh();
+                });
+            }
+        });
+
+        if self.cfg != before {
+            // El proceso de fondo puede haber cambiado la región: conservarla.
+            self.cfg.region = Config::load().region;
+            self.save_cfg();
+            if (self.cfg.own_riot_id != before.own_riot_id || self.cfg.own_region != before.own_region)
+                && self.cfg.own_riot_id.contains('#')
+            {
+                let _ = self.tx.send(Cmd::LoadOwn);
+            }
+        }
+        card(ui, "Datos", |ui| {
+            ui.label(RichText::new("Builds y perfiles: OP.GG. Iconos: cliente de LoL / CommunityDragon.").size(12.0).color(DIM));
+            if ui.button("Abrir carpeta (log y configuración)").clicked() {
+                let _ = std::process::Command::new(crate::win::windows_exe("explorer.exe")).arg(crate::log::data_dir()).spawn();
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("bronzePlanner {} · creado por {}", env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_AUTHORS")))
+                    .size(12.0)
+                    .color(DIM),
+            );
+        });
+    }
+}
+
+/// Mensaje centrado para pestañas sin contenido todavía.
+fn empty_state(ui: &mut egui::Ui, title: &str, msg: &str) {
+    ui.add_space(48.0);
+    ui.vertical_centered(|ui| {
+        ui.add(egui::Image::from_bytes("bytes://logo.png", egui::load::Bytes::Static(LOGO)).fit_to_exact_size(vec2(44.0, 44.0)).tint(Color32::from_white_alpha(110)));
+        ui.add_space(8.0);
+        ui.label(RichText::new(title).size(16.0).strong());
+        ui.label(RichText::new(msg).color(DIM));
+    });
+}
+
+/// Control segmentado de ancho fijo por opción (para elecciones cortas como D/F).
+fn segmented_fixed<'a>(ui: &mut egui::Ui, options: &[(&'a str, &str)], current: &str, each: f32) -> Option<&'a str> {
+    let mut picked = None;
+    egui::Frame::NONE.fill(Color32::from_rgb(14, 18, 24)).corner_radius(8).inner_margin(Margin::same(3)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.horizontal(|ui| {
+            for (value, label) in options {
+                let on = *value == current;
+                let b = egui::Button::new(RichText::new(*label).strong().color(if on { Color32::from_rgb(20, 14, 8) } else { DIM }))
+                    .fill(if on { BRONZE } else { Color32::TRANSPARENT })
+                    .corner_radius(6)
+                    .min_size(vec2(each, 24.0));
+                if ui.add(b).clicked() && !on {
+                    picked = Some(*value);
+                }
+            }
+        });
+    });
+    picked
+}
+
+/// Rejilla de subida de habilidades: filas Q/W/E/R, columnas niveles 1-18.
+fn skill_grid(ui: &mut egui::Ui, order: &[String]) {
+    let cell = ((ui.available_width() - 24.0) / order.len().max(1) as f32).clamp(12.0, 20.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(24.0 + cell * order.len() as f32, cell * 4.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    for (row, key) in ["Q", "W", "E", "R"].iter().enumerate() {
+        let y = rect.top() + row as f32 * cell;
+        p.text(
+            egui::pos2(rect.left() + 8.0, y + cell / 2.0),
+            Align2::CENTER_CENTER,
+            *key,
+            FontId::proportional(13.0),
+            if *key == "R" { BRONZE } else { DIM },
+        );
+        for (lvl, k) in order.iter().enumerate() {
+            let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 24.0 + lvl as f32 * cell, y), vec2(cell, cell))
+                .shrink(1.0);
+            if k == key {
+                p.rect_filled(r, 4.0, if *key == "R" { BRONZE } else { CYAN.gamma_multiply(0.85) });
+                p.text(r.center(), Align2::CENTER_CENTER, (lvl + 1).to_string(), FontId::proportional(cell * 0.55), BG);
+            } else {
+                p.rect_filled(r, 4.0, PANEL_HI);
+            }
+        }
+    }
+}

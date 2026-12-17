@@ -1,0 +1,131 @@
+//! bronzePlanner: importa runas, objetos y hechizos de OP.GG al cliente de League of Legends y
+//! muestra overlays ligeros en partida.
+//!
+//! Creado por Andoni Rueda (https://github.com/AndoniRueda). Licencia MIT.
+
+// En release no abre ventana de consola: corre en segundo plano.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod autostart;
+mod benchmark;
+mod config;
+mod import;
+mod lcu;
+mod log;
+mod opgg;
+mod overlay;
+mod pyobj;
+mod ui;
+mod win;
+
+use std::time::Duration;
+
+/// Comprobación del lockfile mientras el LoL está cerrado (leer un fichero: coste despreciable).
+const IDLE_POLL: Duration = Duration::from_secs(5);
+
+const HELP: &str = "bronzePlanner: importa runas y objetos de OP.GG al cliente de LoL.
+
+Uso:
+  bronzeplanner             Ejecuta en segundo plano (con icono en la bandeja)
+  bronzeplanner ui          Abre la ventana
+  bronzeplanner install     Instala en %LOCALAPPDATA%\\bronzePlanner, arranca con Windows y lo inicia
+  bronzeplanner uninstall   Lo quita del inicio de Windows y lo detiene
+  bronzeplanner stop        Detiene la instancia en ejecución
+  bronzeplanner console     Ejecuta mostrando el log en esta consola";
+
+fn main() {
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    if !arg.is_empty() {
+        attach_console();
+    }
+    let result = match arg.as_str() {
+        "" | "console" => {
+            run();
+            Ok(())
+        }
+        "ui" => {
+            ui::run();
+            Ok(())
+        }
+        "install" => autostart::install(),
+        "uninstall" => autostart::uninstall(),
+        // Muestra el overlay de habilidades con datos de ejemplo (comprobación visual).
+        "overlay-debug" => {
+            overlay::debug();
+            Ok(())
+        }
+        "overlay-demo" => {
+            overlay::run(true);
+            Ok(())
+        }
+        "stop" => {
+            autostart::stop();
+            Ok(())
+        }
+        _ => {
+            println!("{HELP}");
+            Ok(())
+        }
+    };
+    if let Err(e) = result {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() {
+    if !win::claim_daemon() {
+        eprintln!("bronzePlanner ya está en ejecución.");
+        return;
+    }
+    log::init();
+    log!("bronzePlanner {} iniciado", env!("CARGO_PKG_VERSION"));
+    std::thread::spawn(client_loop);
+    std::thread::spawn(|| overlay::run(false));
+    // Tabla de CS por rango: se comprueba al arrancar y cada 6 h si toca actualizarla.
+    std::thread::spawn(|| loop {
+        benchmark::refresh_if_due(config::Config::load().cs_refresh_days);
+        std::thread::sleep(Duration::from_secs(6 * 3600));
+    });
+    // El hilo principal atiende el icono de la bandeja (bloquea hasta "Salir").
+    win::run_tray();
+}
+
+/// Espera al cliente de LoL y reacciona a la selección de campeón mientras esté abierto.
+fn client_loop() {
+    let mut store = match import::Store::new() {
+        Ok(s) => s,
+        Err(e) => {
+            log!("Error inicializando: {e}");
+            return;
+        }
+    };
+    let mut was_open = false;
+    loop {
+        let Some((port, password)) = lcu::read_lockfile() else {
+            if was_open {
+                log!("Cliente cerrado");
+                was_open = false;
+            }
+            std::thread::sleep(IDLE_POLL);
+            continue;
+        };
+        was_open = true;
+        let result = lcu::Lcu::new(port, &password)
+            .and_then(|l| app::Session::connect(l, &mut store))
+            .and_then(|mut s| s.run());
+        if let Err(e) = result {
+            log!("{e}");
+        }
+        std::thread::sleep(IDLE_POLL);
+    }
+}
+
+/// Con `windows_subsystem = "windows"` no hay consola: reutilizar la de quien lo lanzó.
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
