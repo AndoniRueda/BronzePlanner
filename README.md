@@ -97,7 +97,7 @@ Son medidas de un solo equipo y orientativas. U.GG ofrece más funciones (overla
 
    Después puedes borrar el archivo descargado.
 
-> El ejecutable no está firmado, así que Windows SmartScreen puede avisar la primera vez: «Más información» → «Ejecutar de todas formas». Puedes comprobar el SHA-256 que figura en la release, y cada release enlaza su análisis en [VirusTotal](https://www.virustotal.com) (la v0.1.5: [1/68](https://www.virustotal.com/gui/file/ee8eb2c79dcced3fa372f4ae41d388543e9a7b7e571d5e4e226ec1435820ba40); Windows Defender no lo marca, solo Kaspersky con una detección genérica que es un falso positivo).
+> El ejecutable no está firmado, así que Windows SmartScreen puede avisar la primera vez: «Más información» → «Ejecutar de todas formas». Puedes comprobar el SHA-256 que figura en la release. Si quieres saber exactamente qué hace, el código está aquí: el `.exe` de cada release lo compila GitHub Actions a partir de este repositorio, y puedes compilarlo tú mismo (ver [Compilar](#compilar)).
 
 - **Actualizar:** es automático desde la v0.1.3 ([cómo funciona](#actualizaciones-automáticas)). Si vienes de una versión anterior, haz doble clic en el `.exe` nuevo una última vez: sustituye a la anterior y conserva tus ajustes.
 - **Abrir la ventana:** clic en el icono de la bandeja.
