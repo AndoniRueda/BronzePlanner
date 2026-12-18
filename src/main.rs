@@ -76,10 +76,7 @@ fn main() {
             overlay::run(true);
             Ok(())
         }
-        "stop" => {
-            autostart::stop();
-            Ok(())
-        }
+        "stop" => autostart::stop(),
         _ => {
             println!("{HELP}");
             Ok(())

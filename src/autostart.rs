@@ -26,7 +26,7 @@ pub fn is_installed_copy() -> bool {
 }
 
 pub fn install() -> Result<(), String> {
-    stop();
+    stop()?;
     let src = std::env::current_exe().map_err(|e| e.to_string())?;
     let dst = installed_exe();
     std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
@@ -64,7 +64,7 @@ pub fn install() -> Result<(), String> {
 }
 
 pub fn uninstall() -> Result<(), String> {
-    stop();
+    stop()?;
     if let Ok(run) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE) {
         let _ = run.delete_value(VALUE);
     }
@@ -73,7 +73,15 @@ pub fn uninstall() -> Result<(), String> {
     Ok(())
 }
 
-/// Detiene cualquier otra instancia en ejecución (proceso de fondo y ventana).
-pub fn stop() {
-    crate::win::stop_others();
+/// Mensaje si queda abierta una versión anterior que no atiende la petición de cierre.
+pub const OLD_RUNNING: &str = "Hay una versión anterior de bronzePlanner abierta. Ciérrala desde el icono de la bandeja \
+(clic derecho → Salir) y vuelve a intentarlo.";
+
+/// Detiene las demás instancias (proceso de fondo y ventana). Error si alguna no se cierra.
+pub fn stop() -> Result<(), String> {
+    if crate::win::stop_others() {
+        Ok(())
+    } else {
+        Err(OLD_RUNNING.into())
+    }
 }
