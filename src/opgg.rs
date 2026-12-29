@@ -7,7 +7,7 @@ use std::time::Duration;
 const ENDPOINT: &str = "https://mcp-api.op.gg/mcp";
 /// Rangos adicionales de los que se sacan alternativas de objetos.
 const EXTRA_TIERS: [&str; 2] = ["platinum_plus", "diamond_plus"];
-const CLIENT_APP: &str = concat!("bronzePlanner/", env!("CARGO_PKG_VERSION"));
+const CLIENT_APP: &str = concat!("BronzePlanner/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Default)]
 pub struct Build {

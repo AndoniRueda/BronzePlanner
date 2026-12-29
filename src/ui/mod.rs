@@ -1,4 +1,4 @@
-//! Ventana de bronzePlanner (proceso aparte: solo existe mientras está abierta).
+//! Ventana de Bronze Planner (proceso aparte: solo existe mientras está abierta).
 
 mod assets;
 mod views;
@@ -920,7 +920,7 @@ impl App {
             }
             ui.add_space(4.0);
             ui.label(
-                RichText::new(format!("bronzePlanner {} · creado por {}", env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_AUTHORS")))
+                RichText::new(format!("Bronze Planner {} · creado por {}", env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_AUTHORS")))
                     .size(12.0)
                     .color(DIM),
             );

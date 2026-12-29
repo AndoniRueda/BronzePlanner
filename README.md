@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="assets/logo_256.png" width="112" alt="Logo de bronzePlanner">
+**Español** · [English](README.en.md) · [Português](README.pt-BR.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Italiano](README.it.md) · [Русский](README.ru.md) · [简体中文](README.zh-CN.md) · [한국어](README.ko.md)
 
-# bronzePlanner
+<img src="assets/logo_256.png" width="112" alt="Logo de Bronze Planner">
+
+# Bronze Planner
 
 **Builds de OP.GG importadas solas y overlays en partida para League of Legends, en un único ejecutable de 5 MB que usa 2 MB de RAM.**
 
@@ -12,7 +14,7 @@
 ![Plataforma](https://img.shields.io/badge/plataforma-Windows%2010%2F11-0c0f14.svg)
 ![Rust](https://img.shields.io/badge/hecho%20con-Rust-b7410e.svg)
 
-<img src="docs/img/ingame.jpg" width="860" alt="Partida con los overlays de bronzePlanner: diferencia de oro bajo cada KDA, CS por minuto arriba a la derecha y la flecha de la habilidad que toca subir resaltada">
+<img src="docs/img/ingame.jpg" width="860" alt="Partida con los overlays de Bronze Planner: diferencia de oro bajo cada KDA, CS por minuto arriba a la derecha y la flecha de la habilidad que toca subir resaltada">
 
 </div>
 
@@ -20,7 +22,7 @@
 
 ## Qué hace
 
-Al bloquear campeón, bronzePlanner importa la build más jugada de OP.GG al cliente, sin que tengas que tocar nada. En partida añade tres overlays discretos:
+Al bloquear campeón, Bronze Planner importa la build más jugada de OP.GG al cliente, sin que tengas que tocar nada. En partida añade tres overlays discretos:
 
 | | |
 |---|---|
@@ -57,9 +59,9 @@ Detecta la cola (clasificatoria, normal, ARAM, URF o Nexus Blitz) y la posición
 
 ## Rendimiento
 
-<p align="center"><img src="docs/img/benchmark.svg" width="860" alt="Comparativa de RAM, procesos, CPU y disco entre bronzePlanner y U.GG"></p>
+<p align="center"><img src="docs/img/benchmark.svg" width="860" alt="Comparativa de RAM, procesos, CPU y disco entre Bronze Planner y U.GG"></p>
 
-| | bronzePlanner | U.GG | Diferencia |
+| | Bronze Planner | U.GG | Diferencia |
 |---|---:|---:|---:|
 | RAM privada en segundo plano | **1,9 MB** | 1.876 MB | ~990× menos |
 | RAM privada con la ventana abierta | **12,7 MB** | 1.876 MB | ~148× menos |
@@ -75,7 +77,7 @@ Detecta la cola (clasificatoria, normal, ARAM, URF o Nexus Blitz) y la posición
 - **Condiciones:** cliente de LoL cerrado y ambas aplicaciones en reposo tras arrancar.
 - **Muestreo:** cada segundo durante 60 s de todos los procesos de cada aplicación, con `Get-Process`. La RAM es memoria **privada** (`PrivateMemorySize64`), que no cuenta dos veces las DLL compartidas. La CPU es el porcentaje del total de núcleos lógicos.
 - **Arranque:** tiempo hasta que el proceso tiene ventana. En U.GG es la primera ventana, antes de cargar el contenido.
-- **Disco:** U.GG en `%LOCALAPPDATA%\Programs\U.GG` y `%APPDATA%\U.GG`. bronzePlanner son el ejecutable y su carpeta de datos.
+- **Disco:** U.GG en `%LOCALAPPDATA%\Programs\U.GG` y `%APPDATA%\U.GG`. Bronze Planner son el ejecutable y su carpeta de datos.
 
 Son medidas de un solo equipo y orientativas. U.GG ofrece más funciones (overlays dentro del juego, tier lists, etc.).
 </details>
@@ -130,7 +132,7 @@ Las releases se firman con `cargo run --example release_sign -- sign <versión> 
 ## Cómo funciona
 
 ```
- cliente de LoL ──LCU (127.0.0.1, WebSocket)──► bronzePlanner ──HTTPS──► OP.GG MCP (builds, perfiles)
+ cliente de LoL ──LCU (127.0.0.1, WebSocket)──► Bronze Planner ──HTTPS──► OP.GG MCP (builds, perfiles)
                                                      │
  partida ──Live Client Data API (127.0.0.1:2999)─────┤──► overlays Win32 (habilidad, oro, CS)
                                                      │
@@ -148,19 +150,19 @@ Las releases se firman con `cargo run --example release_sign -- sign <versión> 
 
 ## Actualizaciones automáticas
 
-bronzePlanner se actualiza solo, sin que tengas que hacer nada:
+Bronze Planner se actualiza solo, sin que tengas que hacer nada:
 
 1. Al arrancar y luego una vez al día pregunta a GitHub por la última release de este repositorio.
 2. Si hay una versión más nueva, descarga el `.exe` y su firma (`bronzeplanner.exe.sig`).
 3. **Solo la instala si la firma es del autor.** Cada versión se firma con una clave Ed25519 que no está en GitHub, y el programa lleva dentro la clave pública para comprobarla. La firma cubre el contenido del `.exe` y su número de versión. Así, aunque alguien entrara en la cuenta de GitHub, no podría colar un ejecutable modificado ni hacer pasar una versión antigua por nueva.
-4. La instala con el LoL cerrado o en el menú principal y con la ventana de bronzePlanner cerrada, **nunca en la selección de campeón ni en partida**. Tarda menos de un segundo y conserva tus ajustes.
+4. La instala con el LoL cerrado o en el menú principal y con la ventana de Bronze Planner cerrada, **nunca en la selección de campeón ni en partida**. Tarda menos de un segundo y conserva tus ajustes.
 5. Al abrir la ventana verás «Actualizado a la v…».
 
 Se puede desactivar en **Ajustes → Actualizaciones**, donde también hay un botón **Buscar ahora**.
 
 ## Normas de Riot
 
-Riot no permite herramientas que den información de la partida que el jugador no tendría por sí mismo, sobre todo en clasificatorias. bronzePlanner solo usa la API local oficial y lo que ya se ve en pantalla:
+Riot no permite herramientas que den información de la partida que el jugador no tendría por sí mismo, sobre todo en clasificatorias. Bronze Planner solo usa la API local oficial y lo que ya se ve en pantalla:
 - **Builds, habilidades y CS/min** son datos públicos o tuyos, como los de cualquier web de builds.
 - **La diferencia de oro** se calcula solo con los objetos que el juego muestra mientras ves a cada rival, y recuerda los últimos vistos igual que el marcador.
 
@@ -176,7 +178,7 @@ Solo se conecta a estos servicios, siempre por HTTPS:
 | `mcp-api.op.gg` | Builds, rangos e historial | En la selección de campeón y al buscar perfiles |
 | `raw.communitydragon.org` | Iconos y nombres de runas, objetos y campeones | Solo con el cliente cerrado; con él abierto se leen del propio cliente |
 | `amitilted.com` | Tabla de CS por rango | Cada 7 días (ajustable; 0 = nunca) |
-| `api.github.com` y `github.com` | Buscar y descargar versiones nuevas de bronzePlanner | Al arrancar y una vez al día (desactivable) |
+| `api.github.com` y `github.com` | Buscar y descargar versiones nuevas de Bronze Planner | Al arrancar y una vez al día (desactivable) |
 
 - Sin telemetría, cuentas ni claves de API. No guarda contraseñas: la de la LCU la genera el cliente en cada sesión, se lee del `lockfile` y solo se usa contra `127.0.0.1`.
 - El certificado autofirmado del cliente solo se acepta para `127.0.0.1`. Las conexiones externas validan TLS con normalidad, y las locales no siguen redirecciones.
@@ -198,4 +200,4 @@ Creado por **Andoni Rueda** ([@AndoniRueda](https://github.com/AndoniRueda)).
 
 [MIT](LICENSE) © 2026 Andoni Rueda.
 
-<sub>bronzePlanner no está respaldado por Riot Games y no refleja las opiniones de Riot Games ni de nadie implicado oficialmente en la producción o gestión de las propiedades de Riot Games. Riot Games y todas las propiedades asociadas son marcas comerciales o registradas de Riot Games, Inc. OP.GG, U.GG y amitilted.com son propiedad de sus respectivos dueños; bronzePlanner no está afiliado a ellos.</sub>
+<sub>Bronze Planner no está respaldado por Riot Games y no refleja las opiniones de Riot Games ni de nadie implicado oficialmente en la producción o gestión de las propiedades de Riot Games. Riot Games y todas las propiedades asociadas son marcas comerciales o registradas de Riot Games, Inc. OP.GG, U.GG y amitilted.com son propiedad de sus respectivos dueños; Bronze Planner no está afiliado a ellos.</sub>

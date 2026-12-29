@@ -2,7 +2,7 @@
 //!
 //! 1. Se pregunta a la API de GitHub por la última release (al arrancar y una vez al día).
 //! 2. Si es más nueva, se descarga `bronzeplanner.exe` y su firma `bronzeplanner.exe.sig`.
-//! 3. Solo se acepta si la firma Ed25519 del texto `bronzePlanner <versión> <sha256>` es válida con
+//! 3. Solo se acepta si la firma Ed25519 del texto `bronzePlanner <versión> <sha256>` (identificador fijo) es válida con
 //!    la clave pública del autor incluida aquí. La clave privada no está en GitHub: aunque alguien
 //!    entrara en la cuenta, no podría publicar un ejecutable que se instale solo.
 //! 4. Se instala con el LoL cerrado o en el menú principal y con la ventana cerrada: se aparta el
@@ -101,7 +101,7 @@ fn agent() -> Result<ureq::Agent, String> {
         .tls_connector(Arc::new(tls))
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
-        .user_agent(concat!("bronzePlanner/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("BronzePlanner/", env!("CARGO_PKG_VERSION")))
         .build())
 }
 

@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub const UI_TITLE: &str = "bronzePlanner";
+pub const UI_TITLE: &str = "Bronze Planner";
 const DAEMON_MUTEX: &str = "Local\\bronzePlanner";
 const UI_MUTEX: &str = "Local\\bronzePlanner.ui";
 /// Evento con el que se pide a las demás instancias que se cierren solas (`stop_others`).
@@ -59,7 +59,7 @@ pub fn listen_for_quit() {
     });
 }
 
-/// Pide a las demás instancias de bronzePlanner (proceso de fondo y ventana) que se cierren
+/// Pide a las demás instancias de Bronze Planner (proceso de fondo y ventana) que se cierren
 /// solas y espera hasta 3 s a que lo hagan. Devuelve false si alguna sigue abierta (versiones
 /// anteriores a la 0.1.4, que no atienden la petición). No enumera ni termina procesos.
 pub fn stop_others() -> bool {
@@ -233,7 +233,7 @@ pub fn run_tray() {
         if nid.hIcon.is_null() {
             nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
         }
-        let tip = wide("bronzePlanner");
+        let tip = wide("Bronze Planner");
         nid.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(NIM_ADD, &nid);
 
@@ -261,7 +261,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_LBUTTONUP | WM_LBUTTONDBLCLK => open_ui(),
             WM_RBUTTONUP => {
                 let menu = CreatePopupMenu();
-                let open = wide("Abrir bronzePlanner");
+                let open = wide("Abrir Bronze Planner");
                 let quit = wide("Salir");
                 AppendMenuW(menu, MF_STRING, ID_OPEN, open.as_ptr());
                 AppendMenuW(menu, MF_STRING, ID_QUIT, quit.as_ptr());

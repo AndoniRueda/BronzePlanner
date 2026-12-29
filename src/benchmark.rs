@@ -123,7 +123,7 @@ pub fn refresh() -> Result<u64, String> {
     let agent = ureq::AgentBuilder::new()
         .tls_connector(Arc::new(tls))
         .timeout(Duration::from_secs(15))
-        .user_agent(concat!("bronzePlanner/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("BronzePlanner/", env!("CARGO_PKG_VERSION")))
         .build();
     let html = agent.get(SOURCE_URL).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
     let table = parse(&html).ok_or("formato de la página no reconocido")?;

@@ -74,7 +74,7 @@ pub fn uninstall() -> Result<(), String> {
 }
 
 /// Mensaje si queda abierta una versión anterior que no atiende la petición de cierre.
-pub const OLD_RUNNING: &str = "Hay una versión anterior de bronzePlanner abierta. Ciérrala desde el icono de la bandeja \
+pub const OLD_RUNNING: &str = "Hay una versión anterior de Bronze Planner abierta. Ciérrala desde el icono de la bandeja \
 (clic derecho → Salir) y vuelve a intentarlo.";
 
 /// Detiene las demás instancias (proceso de fondo y ventana). Error si alguna no se cierra.

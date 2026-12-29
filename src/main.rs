@@ -1,4 +1,4 @@
-//! bronzePlanner: importa runas, objetos y hechizos de OP.GG al cliente de League of Legends y
+//! Bronze Planner: importa runas, objetos y hechizos de OP.GG al cliente de League of Legends y
 //! muestra overlays ligeros en partida.
 //!
 //! Creado por Andoni Rueda (https://github.com/AndoniRueda). Licencia MIT.
@@ -25,7 +25,7 @@ use std::time::Duration;
 /// Comprobación del lockfile mientras el LoL está cerrado (leer un fichero: coste despreciable).
 const IDLE_POLL: Duration = Duration::from_secs(5);
 
-const HELP: &str = "bronzePlanner: importa runas y objetos de OP.GG al cliente de LoL.
+const HELP: &str = "Bronze Planner: importa runas y objetos de OP.GG al cliente de LoL.
 
 Uso:
   bronzeplanner             Doble clic: la primera vez lo instala y abre la ventana; después,
@@ -97,7 +97,7 @@ fn double_click() {
     if !autostart::is_installed_copy() {
         match autostart::install() {
             Ok(()) => win::spawn_ui(&autostart::installed_exe()),
-            Err(e) => win::error_box(&format!("No se pudo instalar bronzePlanner:
+            Err(e) => win::error_box(&format!("No se pudo instalar Bronze Planner:
 {e}")),
         }
     } else if win::daemon_running() {
@@ -109,7 +109,7 @@ fn double_click() {
 
 fn run() {
     if !win::claim_daemon() {
-        eprintln!("bronzePlanner ya está en ejecución.");
+        eprintln!("Bronze Planner ya está en ejecución.");
         return;
     }
     daemon();
@@ -118,7 +118,7 @@ fn run() {
 /// Proceso de fondo (con el mutex ya reclamado).
 fn daemon() {
     log::init();
-    log!("bronzePlanner {} iniciado", env!("CARGO_PKG_VERSION"));
+    log!("Bronze Planner {} iniciado", env!("CARGO_PKG_VERSION"));
     std::thread::spawn(client_loop);
     std::thread::spawn(|| overlay::run(false));
     // Tabla de CS por rango: se comprueba al arrancar y cada 6 h si toca actualizarla.

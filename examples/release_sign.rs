@@ -1,4 +1,4 @@
-//! Firma de releases de bronzePlanner (herramienta del autor; no forma parte del programa).
+//! Firma de releases de Bronze Planner (herramienta del autor; no forma parte del programa).
 //!
 //! La clave privada se guarda fuera del repositorio, en `%USERPROFILE%\.bronzeplanner\release-signing.key`.
 //! Haz una copia de seguridad: sin ella no se pueden publicar actualizaciones automáticas.
