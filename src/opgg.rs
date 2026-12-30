@@ -156,7 +156,7 @@ impl OpGg {
                 .unwrap_or_default(),
         };
         if b.perks.len() != 9 || b.primary_style == 0 || b.sub_style == 0 {
-            return Err(format!("OP.GG no tiene datos suficientes para {champion} {position} ({mode})"));
+            return Err(crate::i18n::tf("OP.GG no tiene datos suficientes para {} {} ({})", &[&champion, &position, &mode]));
         }
         Ok(b)
     }
@@ -436,7 +436,7 @@ impl OpGg {
             })
             .collect::<Vec<_>>();
         if teams.is_empty() {
-            return Err("OP.GG no tiene el detalle de esta partida".into());
+            return Err(crate::i18n::t("OP.GG no tiene el detalle de esta partida").into());
         }
         Ok(GameDetail {
             game_type: g["game_type"].as_str().unwrap_or("").to_string(),

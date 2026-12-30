@@ -5,6 +5,7 @@ mod views;
 mod worker;
 
 use crate::config::Config;
+use crate::i18n::{t, tf, Lang};
 use crate::import::{self, POSITIONS};
 use crate::opgg::{Build, GameDetail, Profile};
 use crate::win;
@@ -261,8 +262,10 @@ struct App {
 type NeedsFont = fn(char) -> bool;
 
 /// Fuentes del sistema de respaldo: (fichero, ¿hace falta para este carácter?).
-const FALLBACK_FONTS: [(&str, NeedsFont); 2] = [
+/// Microsoft YaHei (chino simplificado) solo se carga si la interfaz está en chino.
+const FALLBACK_FONTS: [(&str, NeedsFont); 3] = [
     ("malgun.ttf", |c| matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)),
+    ("msyh.ttc", |_| false),
     ("msgothic.ttc", |c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF)),
 ];
 
@@ -280,9 +283,15 @@ impl App {
                 texts.extend(d.teams.iter().flat_map(|t| t.players.iter().flat_map(|p| [p.game_name.as_str(), p.tag_line.as_str()])));
             }
         }
+        // La fuente que necesita el idioma de la interfaz, aunque no haya nombres que la pidan.
+        let for_lang = match crate::i18n::current() {
+            Lang::Ko => "malgun.ttf",
+            Lang::Zh => "msyh.ttc",
+            _ => "",
+        };
         let mut changed = false;
         for (file, needs) in FALLBACK_FONTS {
-            if self.fonts_loaded.contains(file) || !texts.iter().any(|t| t.chars().any(needs)) {
+            if self.fonts_loaded.contains(file) || (file != for_lang && !texts.iter().any(|t| t.chars().any(needs))) {
                 continue;
             }
             self.fonts_loaded.insert(file);
@@ -342,7 +351,7 @@ impl App {
             fonts: egui::FontDefinitions::default(),
             fonts_loaded: HashSet::new(),
             update_status: Default::default(),
-            updated_notice: crate::update::take_updated().map(|u| format!("Actualizado a la v{} (tenías la v{}).", u.to, u.from)),
+            updated_notice: crate::update::take_updated().map(|u| tf("Actualizado a la v{} (tenías la v{}).", &[&u.to, &u.from])),
         }
     }
 
@@ -411,14 +420,14 @@ impl egui_software_backend::App for App {
                         egui::Image::from_bytes("bytes://logo.png", egui::load::Bytes::Static(LOGO))
                             .fit_to_exact_size(vec2(28.0, 28.0)),
                     );
-                    ui.label(RichText::new("bronze").size(18.0).strong().color(BRONZE));
-                    ui.add_space(-8.0);
+                    ui.label(RichText::new("Bronze").size(18.0).strong().color(BRONZE));
+                    ui.add_space(-4.0);
                     ui.label(RichText::new("Planner").size(18.0).strong().color(TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (txt, color) = if s.connected {
                             (phase_name(&s.phase), WIN)
                         } else {
-                            ("Cliente cerrado".to_string(), DIM)
+                            (t("Cliente cerrado").to_string(), DIM)
                         };
                         status_pill(ui, &txt, color);
                     });
@@ -426,11 +435,11 @@ impl egui_software_backend::App for App {
                 ui.add_space(8.0);
                 // Pestañas: texto gris, la activa en blanco con subrayado bronce.
                 let tabs = [
-                    (Tab::Build, "Build"),
-                    (Tab::Game, "Partida"),
-                    (Tab::Profile, "Perfil"),
-                    (Tab::Search, "Buscar"),
-                    (Tab::Settings, "Ajustes"),
+                    (Tab::Build, t("Build")),
+                    (Tab::Game, t("Partida")),
+                    (Tab::Profile, t("Perfil")),
+                    (Tab::Search, t("Buscar")),
+                    (Tab::Settings, t("Ajustes")),
                 ];
                 let w = ui.available_width() / tabs.len() as f32;
                 ui.horizontal(|ui| {
@@ -463,7 +472,7 @@ impl egui_software_backend::App for App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(notice).color(TEXT));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Cerrar").clicked() {
+                            if ui.small_button(t("Cerrar")).clicked() {
                                 self.updated_notice = None;
                             }
                         });
@@ -525,14 +534,14 @@ impl Snapshot {
 
 fn phase_name(p: &str) -> String {
     match p {
-        "None" | "" => "Cliente conectado",
-        "Lobby" => "En sala",
-        "Matchmaking" => "Buscando partida",
-        "ReadyCheck" => "Partida encontrada",
-        "ChampSelect" => "Selección de campeón",
-        "GameStart" | "InProgress" => "En partida",
-        "Reconnect" => "Reconectando",
-        "WaitingForStats" | "PreEndOfGame" | "EndOfGame" => "Fin de partida",
+        "None" | "" => t("Cliente conectado"),
+        "Lobby" => t("En sala"),
+        "Matchmaking" => t("Buscando partida"),
+        "ReadyCheck" => t("Partida encontrada"),
+        "ChampSelect" => t("Selección de campeón"),
+        "GameStart" | "InProgress" => t("En partida"),
+        "Reconnect" => t("Reconectando"),
+        "WaitingForStats" | "PreEndOfGame" | "EndOfGame" => t("Fin de partida"),
         other => other,
     }
     .to_string()
@@ -540,11 +549,11 @@ fn phase_name(p: &str) -> String {
 
 fn pos_name(p: &str) -> &'static str {
     match p {
-        "top" => "Top",
-        "jungle" => "Jungla",
-        "mid" => "Mid",
-        "adc" => "ADC",
-        "support" => "Support",
+        "top" => t("Top"),
+        "jungle" => t("Jungla"),
+        "mid" => t("Mid"),
+        "adc" => t("ADC"),
+        "support" => t("Support"),
         _ => "",
     }
 }
@@ -583,13 +592,13 @@ impl App {
     fn build_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         let Some(c) = &s.champ else {
             let msg = if !s.connected {
-                "Abre el cliente de LoL para ver la build."
+                t("Abre el cliente de LoL para ver la build.")
             } else if s.phase == "ChampSelect" {
-                "Elige un campeón (o haz hover) para ver su build."
+                t("Elige un campeón (o haz hover) para ver su build.")
             } else {
-                "La build aparecerá al entrar en la selección de campeón."
+                t("La build aparecerá al entrar en la selección de campeón.")
             };
-            empty_state(ui, "Sin campeón", msg);
+            empty_state(ui, t("Sin campeón"), msg);
             return;
         };
         let name = s.data.as_ref().map(|d| d.champ_name(c.id)).unwrap_or_default();
@@ -602,13 +611,13 @@ impl App {
                     ui.add_space(2.0);
                     ui.label(RichText::new(&name).size(21.0).strong());
                     let mode = match c.mode {
-                        "ranked" => format!("{} · datos de clasificatoria", pos_name(&c.pos)),
+                        "ranked" => tf("{} · datos de clasificatoria", &[&pos_name(&c.pos)]),
                         "aram" => "ARAM".into(),
                         "urf" => "URF".into(),
                         other => other.to_string(),
                     };
                     ui.label(RichText::new(mode).color(DIM));
-                    let (txt, color) = if c.locked { ("Bloqueado", WIN) } else { ("En hover", DIM) };
+                    let (txt, color) = if c.locked { (t("Bloqueado"), WIN) } else { (t("En hover"), DIM) };
                     ui.label(RichText::new(txt).size(12.0).color(color));
                 });
             });
@@ -622,7 +631,7 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let can = c.locked && matches!(s.build, Some(Load::Ok(_)));
-                if primary(ui, can, "Importar ahora").on_disabled_hover_text("Bloquea el campeón primero").clicked() {
+                if primary(ui, can, t("Importar ahora")).on_disabled_hover_text(t("Bloquea el campeón primero")).clicked() {
                     let _ = self.tx.send(Cmd::Import);
                 }
                 if let Some((ok, msg)) = &s.import_msg {
@@ -634,21 +643,21 @@ impl App {
         let b = match &s.build {
             Some(Load::Ok(b)) => b,
             Some(Load::Err(e)) => {
-                card(ui, "Error", |ui| ui.label(RichText::new(e).color(LOSS)));
+                card(ui, t("Error"), |ui| ui.label(RichText::new(e).color(LOSS)));
                 return;
             }
             _ => {
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Cargando build de OP.GG…").color(DIM));
+                    ui.label(RichText::new(t("Cargando build de OP.GG…")).color(DIM));
                 });
                 return;
             }
         };
         let Some(data) = s.data.clone() else { return };
 
-        card(ui, "Hechizos", |ui| {
+        card(ui, t("Hechizos"), |ui| {
             ui.horizontal(|ui| {
                 if let Some((d, f)) = import::spell_order(&b.spells, self.cfg.flash_on_f) {
                     for (key, id) in [("D", d), ("F", f)] {
@@ -663,7 +672,7 @@ impl App {
                 }
                 // A la derecha: "Destello en [D|F]" (ancho fijo ~170 px).
                 ui.add_space((ui.available_width() - 172.0).max(8.0));
-                ui.label(RichText::new("Destello en").color(DIM));
+                ui.label(RichText::new(t("Destello en")).color(DIM));
                 let current = if self.cfg.flash_on_f { "F" } else { "D" };
                 if let Some(k) = segmented_fixed(ui, &[("D", "D"), ("F", "F")], current, 40.0) {
                     self.cfg.flash_on_f = k == "F";
@@ -676,7 +685,7 @@ impl App {
         });
 
         if b.perks.len() == 9 {
-            card(ui, "Runas", |ui| {
+            card(ui, t("Runas"), |ui| {
                 for (style, ids, size) in [
                     (b.primary_style, &b.perks[0..4], 34.0),
                     (b.sub_style, &b.perks[4..6], 30.0),
@@ -699,15 +708,15 @@ impl App {
             });
         }
 
-        card(ui, "Objetos", |ui| {
+        card(ui, t("Objetos"), |ui| {
             for (i, (title, ids)) in import::item_blocks(b, s.support_item).into_iter().enumerate() {
                 if ids.is_empty() {
                     continue;
                 }
                 let title = if i == 0 {
-                    "Iniciales".to_string()
+                    t("Iniciales").to_string()
                 } else if i == 1 {
-                    "Núcleo".to_string()
+                    t("Núcleo").to_string()
                 } else {
                     title
                 };
@@ -747,9 +756,9 @@ impl App {
         });
 
         if !b.skill_order.is_empty() {
-            card(ui, "Habilidades", |ui| {
+            card(ui, t("Habilidades"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Prioridad").color(DIM));
+                    ui.label(RichText::new(t("Prioridad")).color(DIM));
                     for (i, k) in import::skill_priority(&b.skill_order).iter().enumerate() {
                         if i > 0 {
                             ui.label(RichText::new("›").color(DIM));
@@ -767,13 +776,29 @@ impl App {
 
     fn settings_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         let before = self.cfg.clone();
-        card(ui, "Perfil propio", |ui| {
-            ui.label(RichText::new("Se muestra en la pestaña Perfil y se resalta en las partidas.").size(12.0).color(DIM));
+        card(ui, t("Idioma"), |ui| {
+            let name = |code: &str| match Lang::from_code(code) {
+                Some(l) => l.native().to_string(),
+                None => tf("Automático ({})", &[&crate::i18n::system().native()]),
+            };
+            egui::ComboBox::from_id_salt("language").selected_text(name(&self.cfg.language)).width(200.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.cfg.language, "auto".to_string(), name("auto"));
+                for l in Lang::ALL {
+                    ui.selectable_value(&mut self.cfg.language, l.code().to_string(), l.native());
+                }
+            });
+            if self.cfg.language != before.language {
+                crate::i18n::set(&self.cfg.language);
+            }
+        });
+
+        card(ui, t("Perfil propio"), |ui| {
+            ui.label(RichText::new(t("Se muestra en la pestaña Perfil y se resalta en las partidas.")).size(12.0).color(DIM));
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 98.0).max(120.0);
-                ui.add(egui::TextEdit::singleline(&mut self.cfg.own_riot_id).hint_text("Nombre#TAG").desired_width(w));
-                let shown = if self.cfg.own_region.is_empty() { "Región".to_string() } else { self.cfg.own_region.clone() };
+                ui.add(egui::TextEdit::singleline(&mut self.cfg.own_riot_id).hint_text(t("Nombre#TAG")).desired_width(w));
+                let shown = if self.cfg.own_region.is_empty() { t("Región").to_string() } else { self.cfg.own_region.clone() };
                 egui::ComboBox::from_id_salt("own_region").selected_text(shown).width(80.0).show_ui(ui, |ui| {
                     for r in REGIONS {
                         ui.selectable_value(&mut self.cfg.own_region, r.to_string(), r);
@@ -781,20 +806,20 @@ impl App {
                 });
             });
             if let Some(id) = &s.client_riot_id {
-                if ui.button(format!("Usar la cuenta del cliente ({id})")).clicked() {
+                if ui.button(tf("Usar la cuenta del cliente ({})", &[id])).clicked() {
                     self.cfg.own_riot_id = id.clone();
                     self.cfg.own_region = crate::opgg::region(&self.cfg.region);
                 }
             }
         });
 
-        card(ui, "Importación automática", |ui| {
-            toggle(ui, &mut self.cfg.import_runes, "Runas", "");
-            toggle(ui, &mut self.cfg.import_items, "Objetos (set en la tienda)", "");
-            toggle(ui, &mut self.cfg.import_spells, "Hechizos de invocador", "");
+        card(ui, t("Importación automática"), |ui| {
+            toggle(ui, &mut self.cfg.import_runes, t("Runas"), "");
+            toggle(ui, &mut self.cfg.import_items, t("Objetos (set en la tienda)"), "");
+            toggle(ui, &mut self.cfg.import_spells, t("Hechizos de invocador"), "");
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Destello en");
+                ui.label(t("Destello en"));
                 let current = if self.cfg.flash_on_f { "F" } else { "D" };
                 if let Some(k) = segmented_fixed(ui, &[("D", "D"), ("F", "F")], current, 40.0) {
                     self.cfg.flash_on_f = k == "F";
@@ -802,22 +827,22 @@ impl App {
             });
         });
 
-        card(ui, "Ventana", |ui| {
-            toggle(ui, &mut self.cfg.auto_open, "Abrir sola en la selección de campeón", "");
+        card(ui, t("Ventana"), |ui| {
+            toggle(ui, &mut self.cfg.auto_open, t("Abrir sola en la selección de campeón"), "");
         });
 
-        card(ui, "En partida", |ui| {
+        card(ui, t("En partida"), |ui| {
             toggle(
                 ui,
                 &mut self.cfg.skill_overlay,
-                "Resaltar qué habilidad subir",
-                "Brillo sobre el botón de subir de nivel. Requiere el juego en modo sin bordes o ventana.",
+                t("Resaltar qué habilidad subir"),
+                t("Brillo sobre el botón de subir de nivel. Requiere el juego en modo sin bordes o ventana."),
             );
             toggle(
                 ui,
                 &mut self.cfg.gold_overlay,
-                "Oro frente al rival (con TAB)",
-                "Diferencia del valor de los objetos de cada jugador frente al que tiene enfrente en el marcador.",
+                t("Oro frente al rival (con TAB)"),
+                t("Diferencia del valor de los objetos de cada jugador frente al que tiene enfrente en el marcador."),
             );
             if self.cfg.gold_overlay {
                 ui.horizontal(|ui| {
@@ -825,23 +850,23 @@ impl App {
                     toggle(
                         ui,
                         &mut self.cfg.gold_in_ranked,
-                        "También en clasificatorias",
-                        "Desactivado por defecto: en clasificatorias no se muestra la diferencia de oro, por prudencia con las normas de Riot. Actívalo bajo tu responsabilidad.",
+                        t("También en clasificatorias"),
+                        t("Desactivado por defecto: en clasificatorias no se muestra la diferencia de oro, por prudencia con las normas de Riot. Actívalo bajo tu responsabilidad."),
                     );
                 });
             }
             toggle(
                 ui,
                 &mut self.cfg.cs_overlay,
-                "CS por minuto frente a un rango",
-                "Arriba a la derecha durante la partida. La API del juego actualiza el CS de 10 en 10.",
+                t("CS por minuto frente a un rango"),
+                t("Arriba a la derecha durante la partida. La API del juego actualiza el CS de 10 en 10."),
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Comparar CS con");
-                let label = |t: &str| match crate::benchmark::tier_index(t) {
-                    Some(i) => crate::benchmark::TIER_NAMES[i].to_string(),
-                    None => "2 rangos por encima".to_string(),
+                ui.label(t("Comparar CS con"));
+                let label = |tier: &str| match crate::benchmark::tier_index(tier) {
+                    Some(i) => crate::benchmark::tier_name(i).to_string(),
+                    None => t("2 rangos por encima").to_string(),
                 };
                 egui::ComboBox::from_id_salt("cs_target").selected_text(label(&self.cfg.cs_target)).width(175.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.cfg.cs_target, "auto".to_string(), label("auto"));
@@ -851,41 +876,42 @@ impl App {
                 });
             });
             ui.horizontal(|ui| {
-                ui.label("Actualizar la tabla cada");
-                ui.add(egui::DragValue::new(&mut self.cfg.cs_refresh_days).range(0..=90).suffix(" días"));
+                ui.label(t("Actualizar la tabla cada"));
+                ui.add(egui::DragValue::new(&mut self.cfg.cs_refresh_days).range(0..=90).suffix(t(" días")));
             });
             let (_, updated) = crate::benchmark::load();
             let when = match updated {
-                Some(u) => format!("actualizada {}", views::ago_secs(u)),
-                None => "copia incluida (oct. 2026)".to_string(),
+                Some(u) => tf("actualizada {}", &[&views::ago_secs(u)]),
+                None => t("copia incluida (oct. 2026)").to_string(),
             };
-            ui.label(RichText::new(format!("Tabla de amitilted.com, {when}. 0 días = nunca.")).size(12.0).color(DIM));
-            if ui.small_button("Actualizar ahora").clicked() {
+            ui.label(RichText::new(tf("Tabla de amitilted.com, {}. 0 días = nunca.", &[&when])).size(12.0).color(DIM));
+            if ui.small_button(t("Actualizar ahora")).clicked() {
                 std::thread::spawn(|| {
                     let _ = crate::benchmark::refresh();
                 });
             }
         });
 
-        card(ui, "Actualizaciones", |ui| {
+        card(ui, t("Actualizaciones"), |ui| {
             toggle(
                 ui,
                 &mut self.cfg.auto_update,
-                "Actualizar automáticamente",
-                "Busca versiones nuevas en GitHub al arrancar y una vez al día. Solo instala las firmadas por el autor, y nunca durante la selección de campeón ni en partida.",
+                t("Actualizar automáticamente"),
+                t("Busca versiones nuevas en GitHub al arrancar y una vez al día. Solo instala las firmadas por el autor, y nunca durante la selección de campeón ni en partida."),
             );
             ui.horizontal(|ui| {
-                if ui.small_button("Buscar ahora").clicked() {
+                if ui.small_button(t("Buscar ahora")).clicked() {
                     let status = self.update_status.clone();
                     let ctx = ui.ctx().clone();
-                    *status.lock().unwrap() = "Buscando…".into();
+                    *status.lock().unwrap() = t("Buscando…").into();
                     std::thread::spawn(move || {
                         let text = match crate::update::check_and_download() {
-                            Ok(crate::update::Check::UpToDate(v)) => format!("Tienes la última versión (v{v})."),
-                            Ok(crate::update::Check::Ready(v)) => {
-                                format!("v{v} descargada y verificada. Se instalará al cerrar esta ventana (nunca en partida).")
-                            }
-                            Err(e) => format!("No se pudo comprobar: {e}"),
+                            Ok(crate::update::Check::UpToDate(v)) => tf("Tienes la última versión (v{}).", &[&v]),
+                            Ok(crate::update::Check::Ready(v)) => tf(
+                                "v{} descargada y verificada. Se instalará al cerrar esta ventana (nunca en partida).",
+                                &[&v],
+                            ),
+                            Err(e) => tf("No se pudo comprobar: {}", &[&e]),
                         };
                         *status.lock().unwrap() = text;
                         ctx.request_repaint();
@@ -895,9 +921,9 @@ impl App {
                 let text = if !status.is_empty() {
                     status
                 } else if let Some(v) = crate::update::pending_version() {
-                    format!("v{v} descargada. Se instalará al cerrar esta ventana (nunca en partida).")
+                    tf("v{} descargada. Se instalará al cerrar esta ventana (nunca en partida).", &[&v])
                 } else {
-                    format!("Versión actual: v{}", crate::update::CURRENT)
+                    tf("Versión actual: v{}", &[&crate::update::CURRENT])
                 };
                 ui.add(egui::Label::new(RichText::new(text).size(12.0).color(DIM)).wrap());
             });
@@ -913,14 +939,14 @@ impl App {
                 let _ = self.tx.send(Cmd::LoadOwn);
             }
         }
-        card(ui, "Datos", |ui| {
-            ui.label(RichText::new("Builds y perfiles: OP.GG. Iconos: cliente de LoL / CommunityDragon.").size(12.0).color(DIM));
-            if ui.button("Abrir carpeta (log y configuración)").clicked() {
+        card(ui, t("Datos"), |ui| {
+            ui.label(RichText::new(t("Builds y perfiles: OP.GG. Iconos: cliente de LoL / CommunityDragon.")).size(12.0).color(DIM));
+            if ui.button(t("Abrir carpeta (log y configuración)")).clicked() {
                 let _ = std::process::Command::new(crate::win::windows_exe("explorer.exe")).arg(crate::log::data_dir()).spawn();
             }
             ui.add_space(4.0);
             ui.label(
-                RichText::new(format!("Bronze Planner {} · creado por {}", env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_AUTHORS")))
+                RichText::new(tf("Bronze Planner {} · creado por {}", &[&env!("CARGO_PKG_VERSION"), &env!("CARGO_PKG_AUTHORS")]))
                     .size(12.0)
                     .color(DIM),
             );

@@ -28,6 +28,8 @@ pub struct Config {
     pub cs_refresh_days: u32,
     /// Buscar e instalar versiones nuevas (firmadas por el autor) desde GitHub.
     pub auto_update: bool,
+    /// Idioma de la interfaz: "auto" (el de Windows) o un código de `i18n::Lang` ("en", "fr"...).
+    pub language: String,
     /// Última región conocida (EUW, NA...), para buscar perfiles con el cliente cerrado.
     pub region: String,
     /// Perfil propio (Riot ID "Nombre#TAG" y región de OP.GG): pestaña Perfil y resaltado en partida.
@@ -50,6 +52,7 @@ impl Default for Config {
             cs_target: "auto".into(),
             cs_refresh_days: 7,
             auto_update: true,
+            language: "auto".into(),
             region: "EUW".into(),
             own_riot_id: String::new(),
             own_region: String::new(),
@@ -63,9 +66,12 @@ fn path() -> PathBuf {
 
 impl Config {
     /// Se relee en cada importación: es un fichero diminuto y así los cambios de la ventana
-    /// se aplican sin reiniciar el proceso de fondo.
+    /// se aplican sin reiniciar el proceso de fondo. También aplica el idioma elegido.
     pub fn load() -> Self {
-        std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let cfg: Self =
+            std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        crate::i18n::set(&cfg.language);
+        cfg
     }
 
     pub fn save(&self) {

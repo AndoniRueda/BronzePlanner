@@ -261,8 +261,9 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             WM_LBUTTONUP | WM_LBUTTONDBLCLK => open_ui(),
             WM_RBUTTONUP => {
                 let menu = CreatePopupMenu();
-                let open = wide("Abrir Bronze Planner");
-                let quit = wide("Salir");
+                crate::config::Config::load(); // aplica el idioma elegido en la ventana
+                let open = wide(crate::i18n::t("Abrir Bronze Planner"));
+                let quit = wide(crate::i18n::t("Salir"));
                 AppendMenuW(menu, MF_STRING, ID_OPEN, open.as_ptr());
                 AppendMenuW(menu, MF_STRING, ID_QUIT, quit.as_ptr());
                 let mut p = POINT { x: 0, y: 0 };

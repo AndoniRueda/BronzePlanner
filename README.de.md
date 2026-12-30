@@ -33,6 +33,7 @@ Sobald du deinen Champion lockst, importiert Bronze Planner den meistgespielten 
 | **Golddifferenz** | Unter dem KDA jedes Spielers, wenn du TAB drückst, im Vergleich zum Gegner in derselben Zeile des Scoreboards (+ in Blau, − in Rot). Folgt dem Scoreboard, wenn du es verschiebst oder die Zeilen umsortierst. **In Ranglisten-Spielen ist sie standardmäßig deaktiviert** ([warum](#riot-regeln)). |
 | **CS pro Minute** | Immer sichtbar: dein CS/Min im Vergleich zum Durchschnitt eines Rangs (standardmäßig zwei Ränge über deinem). |
 | **Profile** | Die 10 Spieler der Partie, dein Profil und eine Suche mit Rang, meistgespielten Champions und Verlauf. |
+| **Sprachen** | Fenster, Taskleistensymbol und Gegenstands-Set sind auf Spanisch, Englisch, Portugiesisch, Französisch, Deutsch, Italienisch, Russisch, vereinfachtem Chinesisch und Koreanisch verfügbar. Standardmäßig wird die Windows-Sprache verwendet; geändert wird sie unter **Einstellungen → Sprache**. |
 
 Erkennt die Warteschlange (Ranked, Normal, ARAM, URF oder Nexus Blitz) und die zugewiesene Position. In Blind-Pick-Partien verwendet es die meistgespielte Position des Champions.
 
@@ -42,7 +43,7 @@ Erkennt die Warteschlange (Ranked, Normal, ARAM, URF oder Nexus Blitz) und die z
 <tr>
 <td align="center"><img src="docs/img/ui_build.png" width="270" alt="Tab Build"><br><sub>Importierter Build</sub></td>
 <td align="center"><img src="docs/img/ui_search.png" width="270" alt="Profilsuche"><br><sub>Profilsuche</sub></td>
-<td align="center"><img src="docs/img/ui_settings.png" width="270" alt="Ajustes (Einstellungen)"><br><sub>Ajustes (Einstellungen)</sub></td>
+<td align="center"><img src="docs/img/ui_settings.png" width="270" alt="Einstellungen"><br><sub>Einstellungen</sub></td>
 </tr>
 </table>
 
@@ -115,7 +116,7 @@ Das sind Messwerte von nur einem Rechner und dienen als Anhaltspunkt. U.GG biete
 | `bronzeplanner.exe ui` | Öffnet das Fenster. |
 | `bronzeplanner.exe console` | Läuft aus dem aktuellen Ordner und zeigt das Log an (Debugging, ohne Installation). |
 
-Die Konfiguration liegt in `%LOCALAPPDATA%\bronzePlanner\config.json` und wird im Tab **Ajustes** (Einstellungen) bearbeitet. Das Log liegt im selben Ordner.
+Die Konfiguration liegt in `%LOCALAPPDATA%\bronzePlanner\config.json` und wird im Tab **Einstellungen** bearbeitet. Das Log liegt im selben Ordner.
 
 ### Kompilieren
 
@@ -156,9 +157,9 @@ Bronze Planner aktualisiert sich selbst, ohne dass du etwas tun musst:
 2. Gibt es eine neuere Version, lädt es die `.exe` und ihre Signatur (`bronzeplanner.exe.sig`) herunter.
 3. **Es installiert sie nur, wenn die Signatur vom Autor stammt.** Jede Version wird mit einem Ed25519-Schlüssel signiert, der nicht auf GitHub liegt, und das Programm trägt den öffentlichen Schlüssel zur Prüfung in sich. Die Signatur deckt den Inhalt der `.exe` und ihre Versionsnummer ab. So könnte selbst jemand, der in das GitHub-Konto eindringt, weder eine manipulierte Programmdatei einschleusen noch eine alte Version als neue ausgeben.
 4. Es installiert sie, wenn LoL geschlossen oder im Hauptmenü ist und das Fenster von Bronze Planner geschlossen ist, **nie in der Championauswahl und nie im Spiel**. Es dauert weniger als eine Sekunde und behält deine Einstellungen.
-5. Beim Öffnen des Fensters siehst du „Actualizado a la v…“ (Aktualisiert auf v…).
+5. Beim Öffnen des Fensters siehst du „Auf v… aktualisiert“.
 
-Es lässt sich unter **Ajustes → Actualizaciones** (Einstellungen → Updates) deaktivieren, wo es auch einen Button **Buscar ahora** (Jetzt suchen) gibt.
+Es lässt sich unter **Einstellungen → Updates** deaktivieren, wo es auch einen Button **Jetzt suchen** gibt.
 
 ## Riot-Regeln
 
@@ -166,7 +167,7 @@ Riot erlaubt keine Tools, die Spielinformationen liefern, die der Spieler von si
 - **Builds, Fähigkeiten und CS/Min** sind öffentliche oder deine eigenen Daten, wie bei jeder Build-Website.
 - **Die Golddifferenz** wird nur aus den Gegenständen berechnet, die das Spiel anzeigt, während du den jeweiligen Gegner siehst, und merkt sich die zuletzt gesehenen, genau wie das Scoreboard.
 
-Trotzdem hat Riot sie nicht ausdrücklich genehmigt, daher **wird sie in Ranglisten-Spielen nicht angezeigt**. Das erkennt es an der vom Client gemeldeten Warteschlange, und wenn es diese nicht ermitteln kann, zeigt es sie ebenfalls nicht an. Wenn du sie auch dort sehen willst, aktiviere sie unter **Ajustes → En partida → También en clasificatorias** (Einstellungen → Im Spiel → Auch in Ranglisten-Spielen), auf eigene Verantwortung. In Normal, ARAM und den übrigen Warteschlangen funktioniert sie immer.
+Trotzdem hat Riot sie nicht ausdrücklich genehmigt, daher **wird sie in Ranglisten-Spielen nicht angezeigt**. Das erkennt es an der vom Client gemeldeten Warteschlange, und wenn es diese nicht ermitteln kann, zeigt es sie ebenfalls nicht an. Wenn du sie auch dort sehen willst, aktiviere sie unter **Einstellungen → Im Spiel → Auch in Ranglistenspielen**, auf eigene Verantwortung. In Normal, ARAM und den übrigen Warteschlangen funktioniert sie immer.
 
 ## Datenschutz und Sicherheit
 
@@ -189,7 +190,7 @@ Es verbindet sich nur mit diesen Diensten, immer über HTTPS:
 - **Builds, Profile und Verlauf:** [OP.GG](https://op.gg), über seinen öffentlichen MCP-Server.
 - **Symbole:** LoL-Client und [CommunityDragon](https://communitydragon.org).
 - **Referenz-CS pro Minute nach Rang und Rolle:** [amitilted.com — CS per minute by rank](https://amitilted.com/stats/cs-per-minute). Es sind Solo/Duo-Partien aus Nordamerika, berechnet aus der offiziellen Riot-API.
-  - Das Programm enthält eine Kopie der Tabelle (Patches 25.24–26.20) und aktualisiert sie alle X Tage von der Seite (in Ajustes einstellbar).
+  - Das Programm enthält eine Kopie der Tabelle (Patches 25.24–26.20) und aktualisiert sie alle X Tage von der Seite (in den Einstellungen einstellbar).
   - Verglichen wird mit dem „typischen Spieler“ (dem Median) des gewählten Rangs.
 
 ## Autor

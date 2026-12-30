@@ -33,6 +33,7 @@ Al bloquear campeón, Bronze Planner importa la build más jugada de OP.GG al cl
 | **Diferencia de oro** | Bajo el KDA de cada jugador al pulsar TAB, frente al rival de la misma fila del marcador (+ en azul, − en rojo). Sigue al marcador si lo arrastras o reordenas las filas. **En clasificatorias está desactivada por defecto** ([por qué](#normas-de-riot)). |
 | **CS por minuto** | Siempre visible: tu CS/min frente a la media de un rango (por defecto, dos por encima del tuyo). |
 | **Perfiles** | Los 10 jugadores de la partida, tu perfil y un buscador con rango, campeones más jugados e historial. |
+| **Idiomas** | La ventana, el icono de la bandeja y el set de objetos están en español, inglés, portugués, francés, alemán, italiano, ruso, chino simplificado y coreano. Por defecto usa el idioma de Windows; se cambia en **Ajustes → Idioma**. |
 
 Detecta la cola (clasificatoria, normal, ARAM, URF o Nexus Blitz) y la posición asignada. En partidas a ciegas usa la posición más jugada del campeón.
 

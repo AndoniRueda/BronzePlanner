@@ -33,6 +33,7 @@ Quand tu verrouilles ton champion, Bronze Planner importe dans le client la buil
 | **Écart d'or** | Sous le KDA de chaque joueur quand tu appuies sur TAB, face à l'adversaire de la même ligne du tableau des scores (+ en bleu, − en rouge). Il suit le tableau si tu le déplaces ou si tu réorganises les lignes. **En classée, il est désactivé par défaut** ([pourquoi](#règles-de-riot)). |
 | **CS par minute** | Toujours visible : ton CS/min face à la moyenne d'un rang (par défaut, deux rangs au-dessus du tien). |
 | **Profils** | Les 10 joueurs de la partie, ton profil et une recherche avec rang, champions les plus joués et historique. |
+| **Langues** | La fenêtre, l'icône de la barre des tâches et le set d'objets sont en espagnol, anglais, portugais, français, allemand, italien, russe, chinois simplifié et coréen. Par défaut, il utilise la langue de Windows ; on la change dans **Paramètres → Langue**. |
 
 Il détecte la file (classée, normale, ARAM, URF ou Nexus Blitz) et le poste attribué. En draft à l'aveugle, il utilise le poste le plus joué du champion.
 
@@ -42,7 +43,7 @@ Il détecte la file (classée, normale, ARAM, URF ou Nexus Blitz) et le poste at
 <tr>
 <td align="center"><img src="docs/img/ui_build.png" width="270" alt="Onglet Build"><br><sub>Build importée</sub></td>
 <td align="center"><img src="docs/img/ui_search.png" width="270" alt="Recherche de profils"><br><sub>Recherche de profils</sub></td>
-<td align="center"><img src="docs/img/ui_settings.png" width="270" alt="Ajustes (Paramètres)"><br><sub>Ajustes (Paramètres)</sub></td>
+<td align="center"><img src="docs/img/ui_settings.png" width="270" alt="Paramètres"><br><sub>Paramètres</sub></td>
 </tr>
 </table>
 
@@ -115,7 +116,7 @@ Depuis un terminal, il existe aussi des commandes :
 | `bronzeplanner.exe ui` | Ouvre la fenêtre. |
 | `bronzeplanner.exe console` | S'exécute depuis le dossier actuel en affichant le log (débogage, sans installation). |
 
-La configuration se trouve dans `%LOCALAPPDATA%\bronzePlanner\config.json` et s'édite depuis l'onglet **Ajustes** (Paramètres). Le log est dans le même dossier.
+La configuration se trouve dans `%LOCALAPPDATA%\bronzePlanner\config.json` et s'édite depuis l'onglet **Paramètres**. Le log est dans le même dossier.
 
 ### Compiler
 
@@ -156,9 +157,9 @@ Bronze Planner se met à jour tout seul, sans que tu aies rien à faire :
 2. S'il existe une version plus récente, il télécharge le `.exe` et sa signature (`bronzeplanner.exe.sig`).
 3. **Il ne l'installe que si la signature est celle de l'auteur.** Chaque version est signée avec une clé Ed25519 qui n'est pas sur GitHub, et le programme embarque la clé publique pour la vérifier. La signature couvre le contenu du `.exe` et son numéro de version. Ainsi, même si quelqu'un accédait au compte GitHub, il ne pourrait ni glisser un exécutable modifié, ni faire passer une ancienne version pour une nouvelle.
 4. Il l'installe quand LoL est fermé ou dans le menu principal et que la fenêtre de Bronze Planner est fermée, **jamais pendant la sélection des champions ni en partie**. Cela prend moins d'une seconde et conserve tes réglages.
-5. En ouvrant la fenêtre, tu verras « Actualizado a la v… » (Mis à jour vers la v…).
+5. En ouvrant la fenêtre, tu verras « Mis à jour vers la v… ».
 
-On peut le désactiver dans **Ajustes → Actualizaciones** (Paramètres → Mises à jour), où se trouve aussi un bouton **Buscar ahora** (Rechercher maintenant).
+On peut le désactiver dans **Paramètres → Mises à jour**, où se trouve aussi un bouton **Rechercher maintenant**.
 
 ## Règles de Riot
 
@@ -166,7 +167,7 @@ Riot n'autorise pas les outils qui donnent des informations sur la partie que le
 - **Les builds, les compétences et le CS/min** sont des données publiques ou les tiennes, comme celles de n'importe quel site de builds.
 - **L'écart d'or** est calculé uniquement avec les objets que le jeu affiche pendant que tu vois chaque adversaire, et il retient les derniers vus, comme le fait le tableau des scores.
 
-Malgré cela, Riot ne l'a pas expressément approuvé, donc **il n'est pas affiché en classée**. Il le sait grâce à la file indiquée par le client, et s'il ne peut pas la connaître, il ne l'affiche pas non plus. Si tu veux le voir là aussi, active-le dans **Ajustes → En partida → También en clasificatorias** (Paramètres → En partie → Aussi en classée), sous ta responsabilité. En normale, ARAM et les autres files, il fonctionne toujours.
+Malgré cela, Riot ne l'a pas expressément approuvé, donc **il n'est pas affiché en classée**. Il le sait grâce à la file indiquée par le client, et s'il ne peut pas la connaître, il ne l'affiche pas non plus. Si tu veux le voir là aussi, active-le dans **Paramètres → En partie → Aussi en classée**, sous ta responsabilité. En normale, ARAM et les autres files, il fonctionne toujours.
 
 ## Confidentialité et sécurité
 
@@ -189,7 +190,7 @@ Il se connecte uniquement à ces services, toujours en HTTPS :
 - **Builds, profils et historique :** [OP.GG](https://op.gg), via son serveur MCP public.
 - **Icônes :** client LoL et [CommunityDragon](https://communitydragon.org).
 - **CS par minute de référence par rang et par rôle :** [amitilted.com — CS per minute by rank](https://amitilted.com/stats/cs-per-minute). Ce sont des parties en solo/duo d'Amérique du Nord, calculées à partir de l'API officielle de Riot.
-  - Le programme inclut une copie de la table (patchs 25.24–26.20) et la met à jour depuis la page tous les X jours (configurable dans Ajustes).
+  - Le programme inclut une copie de la table (patchs 25.24–26.20) et la met à jour depuis la page tous les X jours (configurable dans Paramètres).
   - La comparaison se fait avec le « joueur typique » (la médiane) du rang choisi.
 
 ## Auteur

@@ -33,6 +33,7 @@ When you lock in your champion, Bronze Planner imports the most played OP.GG bui
 | **Gold difference** | Under each player's KDA when you press TAB, against the opponent in the same scoreboard row (+ in blue, − in red). It follows the scoreboard if you drag it or the rows get reordered. **It is disabled by default in ranked** ([why](#riot-rules)). |
 | **CS per minute** | Always visible: your CS/min against the average of a rank (by default, two above yours). |
 | **Profiles** | The 10 players in the game, your profile and a search box with rank, most played champions and match history. |
+| **Languages** | The window, the tray icon and the item set are available in Spanish, English, Portuguese, French, German, Italian, Russian, Simplified Chinese and Korean. By default it uses the Windows language; change it in **Settings → Language**. |
 
 It detects the queue (ranked, normal, ARAM, URF or Nexus Blitz) and your assigned position. In blind pick games it uses the champion's most played position.
 
@@ -115,7 +116,7 @@ There are also commands from a terminal:
 | `bronzeplanner.exe ui` | Opens the window. |
 | `bronzeplanner.exe console` | Runs from the current folder showing the log (debugging, no install). |
 
-The configuration is at `%LOCALAPPDATA%\bronzePlanner\config.json` and is edited from the **Ajustes** (Settings) tab. The log is in the same folder.
+The configuration is at `%LOCALAPPDATA%\bronzePlanner\config.json` and is edited from the **Settings** tab. The log is in the same folder.
 
 ### Building
 
@@ -156,9 +157,9 @@ Bronze Planner updates itself, without you having to do anything:
 2. If there is a newer version, it downloads the `.exe` and its signature (`bronzeplanner.exe.sig`).
 3. **It only installs it if the signature is the author's.** Each version is signed with an Ed25519 key that is not on GitHub, and the program carries the public key inside to verify it. The signature covers the contents of the `.exe` and its version number. That way, even if someone broke into the GitHub account, they could not sneak in a modified executable or pass an old version off as a new one.
 4. It installs it with LoL closed or in the main menu and with the Bronze Planner window closed, **never in champ select or in game**. It takes less than a second and keeps your settings.
-5. When you open the window you will see "Actualizado a la v…" (Updated to v…).
+5. When you open the window you will see "Updated to v…".
 
-It can be disabled in **Ajustes → Actualizaciones** (Settings → Updates), where there is also a **Buscar ahora** (Check now) button.
+It can be disabled in **Settings → Updates**, where there is also a **Search now** button.
 
 ## Riot rules
 
@@ -166,7 +167,7 @@ Riot does not allow tools that give information about the match that the player 
 - **Builds, abilities and CS/min** are public data or your own, like those of any build website.
 - **The gold difference** is calculated only from the items the game shows while you see each opponent, and it remembers the last ones seen just like the scoreboard does.
 
-Even so, Riot has not expressly approved it, so **it is not shown in ranked**. It knows this from the queue reported by the client, and if it cannot tell, it does not show it either. If you want to see it there too, enable it in **Ajustes → En partida → También en clasificatorias** (Settings → In game → Also in ranked), at your own risk. In normals, ARAM and other queues it always works.
+Even so, Riot has not expressly approved it, so **it is not shown in ranked**. It knows this from the queue reported by the client, and if it cannot tell, it does not show it either. If you want to see it there too, enable it in **Settings → In game → Also in ranked**, at your own risk. In normals, ARAM and other queues it always works.
 
 ## Privacy and security
 

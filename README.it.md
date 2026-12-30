@@ -33,6 +33,7 @@ Quando blocchi il campione, Bronze Planner importa nel client la build più gioc
 | **Differenza d'oro** | Sotto il KDA di ogni giocatore premendo TAB, rispetto all'avversario della stessa riga del tabellone (+ in blu, − in rosso). Segue il tabellone se lo trascini o riordini le righe. **Nelle classificate è disattivata per impostazione predefinita** ([perché](#norme-di-riot)). |
 | **CS al minuto** | Sempre visibile: i tuoi CS/min a confronto con la media di un rango (per impostazione predefinita, due sopra il tuo). |
 | **Profili** | I 10 giocatori della partita, il tuo profilo e una barra di ricerca con rango, campioni più giocati e storico. |
+| **Lingue** | La finestra, l'icona nella barra e il set di oggetti sono in spagnolo, inglese, portoghese, francese, tedesco, italiano, russo, cinese semplificato e coreano. Per impostazione predefinita usa la lingua di Windows; si cambia in **Impostazioni → Lingua**. |
 
 Rileva la coda (classificata, normale, ARAM, URF o Nexus Blitz) e la posizione assegnata. Nelle partite alla cieca usa la posizione più giocata del campione.
 
@@ -115,7 +116,7 @@ Da un terminale ci sono anche dei comandi:
 | `bronzeplanner.exe ui` | Apre la finestra. |
 | `bronzeplanner.exe console` | Esegue dalla cartella corrente mostrando il log (debug, senza installare). |
 
-La configurazione si trova in `%LOCALAPPDATA%\bronzePlanner\config.json` e si modifica dalla scheda **Ajustes** (Impostazioni). Il log è nella stessa cartella.
+La configurazione si trova in `%LOCALAPPDATA%\bronzePlanner\config.json` e si modifica dalla scheda **Impostazioni**. Il log è nella stessa cartella.
 
 ### Compilare
 
@@ -156,9 +157,9 @@ Bronze Planner si aggiorna da solo, senza che tu debba fare nulla:
 2. Se c'è una versione più recente, scarica l'`.exe` e la sua firma (`bronzeplanner.exe.sig`).
 3. **La installa solo se la firma è dell'autore.** Ogni versione viene firmata con una chiave Ed25519 che non si trova su GitHub, e il programma contiene al suo interno la chiave pubblica per verificarla. La firma copre il contenuto dell'`.exe` e il suo numero di versione. Così, anche se qualcuno entrasse nell'account GitHub, non potrebbe far passare un eseguibile modificato né spacciare una versione vecchia per nuova.
 4. La installa con LoL chiuso o nel menu principale e con la finestra di Bronze Planner chiusa, **mai nella selezione dei campioni né in partita**. Richiede meno di un secondo e mantiene le tue impostazioni.
-5. Quando apri la finestra vedrai «Actualizado a la v…» (Aggiornato alla v…).
+5. Quando apri la finestra vedrai «Aggiornato alla v…».
 
-Si può disattivare in **Ajustes → Actualizaciones** (Impostazioni → Aggiornamenti), dove c'è anche un pulsante **Buscar ahora** (Cerca ora).
+Si può disattivare in **Impostazioni → Aggiornamenti**, dove c'è anche un pulsante **Cerca ora**.
 
 ## Norme di Riot
 
@@ -166,7 +167,7 @@ Riot non permette strumenti che forniscano informazioni sulla partita che il gio
 - **Build, abilità e CS/min** sono dati pubblici o tuoi, come quelli di qualsiasi sito di build.
 - **La differenza d'oro** si calcola solo con gli oggetti che il gioco mostra mentre vedi ciascun avversario, e ricorda gli ultimi visti proprio come fa il tabellone.
 
-Ciononostante, Riot non l'ha approvata espressamente, quindi **nelle classificate non viene mostrata**. Lo capisce dalla coda indicata dal client, e se non riesce a saperlo non la mostra comunque. Se vuoi vederla anche lì, attivala in **Ajustes → En partida → También en clasificatorias** (Impostazioni → In partita → Anche nelle classificate), a tuo rischio. Nelle normali, ARAM e altre code funziona sempre.
+Ciononostante, Riot non l'ha approvata espressamente, quindi **nelle classificate non viene mostrata**. Lo capisce dalla coda indicata dal client, e se non riesce a saperlo non la mostra comunque. Se vuoi vederla anche lì, attivala in **Impostazioni → In partita → Anche nelle classificate**, a tuo rischio. Nelle normali, ARAM e altre code funziona sempre.
 
 ## Privacy e sicurezza
 

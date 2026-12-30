@@ -1,25 +1,26 @@
 //! Pestañas Partida, Perfil y Buscar: jugadores en vivo, perfiles, historial y detalle de partidas.
 
 use super::*;
+use crate::i18n::{t, tf};
 use crate::opgg::{seconds_since, Match, PlayerDetail, Rank, TeamDetail};
 
 /// Ancho a partir del cual las filas se dibujan como tabla (una línea por jugador).
 const WIDE: f32 = 600.0;
 const OWN_FILL: Color32 = Color32::from_rgb(44, 33, 22);
 
-fn tier_es(t: &str) -> (&'static str, &'static str, Color32) {
-    match t {
-        "IRON" => ("Hierro", "H", Color32::from_rgb(130, 120, 115)),
-        "BRONZE" => ("Bronce", "B", BRONZE),
-        "SILVER" => ("Plata", "P", Color32::from_rgb(170, 185, 195)),
-        "GOLD" => ("Oro", "O", Color32::from_rgb(230, 190, 80)),
-        "PLATINUM" => ("Platino", "Pt", Color32::from_rgb(80, 190, 170)),
-        "EMERALD" => ("Esmeralda", "E", Color32::from_rgb(60, 200, 110)),
-        "DIAMOND" => ("Diamante", "D", Color32::from_rgb(110, 150, 240)),
-        "MASTER" => ("Maestro", "M", Color32::from_rgb(190, 100, 220)),
-        "GRANDMASTER" => ("Gran Maestro", "GM", Color32::from_rgb(230, 80, 80)),
-        "CHALLENGER" => ("Aspirante", "A", Color32::from_rgb(240, 210, 120)),
-        _ => ("Sin clasificar", "-", DIM),
+fn tier_es(tier: &str) -> (&'static str, &'static str, Color32) {
+    match tier {
+        "IRON" => (t("Hierro"), t("H|abreviatura de Hierro"), Color32::from_rgb(130, 120, 115)),
+        "BRONZE" => (t("Bronce"), t("B|abreviatura de Bronce"), BRONZE),
+        "SILVER" => (t("Plata"), t("P|abreviatura de Plata"), Color32::from_rgb(170, 185, 195)),
+        "GOLD" => (t("Oro"), t("O|abreviatura de Oro"), Color32::from_rgb(230, 190, 80)),
+        "PLATINUM" => (t("Platino"), t("Pt|abreviatura de Platino"), Color32::from_rgb(80, 190, 170)),
+        "EMERALD" => (t("Esmeralda"), t("E|abreviatura de Esmeralda"), Color32::from_rgb(60, 200, 110)),
+        "DIAMOND" => (t("Diamante"), t("D|abreviatura de Diamante"), Color32::from_rgb(110, 150, 240)),
+        "MASTER" => (t("Maestro"), t("M|abreviatura de Maestro"), Color32::from_rgb(190, 100, 220)),
+        "GRANDMASTER" => (t("Gran Maestro"), t("GM|abreviatura de Gran Maestro"), Color32::from_rgb(230, 80, 80)),
+        "CHALLENGER" => (t("Aspirante"), t("A|abreviatura de Aspirante"), Color32::from_rgb(240, 210, 120)),
+        _ => (t("Sin clasificar"), "-", DIM),
     }
 }
 
@@ -49,15 +50,15 @@ fn tier_short(tier: &str, div: i64) -> (String, Color32) {
 
 fn rank_text(ui: &mut egui::Ui, r: Option<&Rank>) {
     let Some(r) = r else {
-        ui.label(RichText::new("Sin clasificar").color(DIM));
+        ui.label(RichText::new(t("Sin clasificar")).color(DIM));
         return;
     };
     let (name, color) = tier_long(&r.tier, r.division);
     ui.label(RichText::new(format!("{name} · {} LP", r.lp)).color(color).strong());
     let wr = r.winrate();
-    ui.label(RichText::new(format!("{wr:.0}% ({}V {}D)", r.wins, r.losses)).color(wr_color(wr)));
+    ui.label(RichText::new(tf("{}% ({}V {}D)", &[&format!("{wr:.0}"), &r.wins, &r.losses])).color(wr_color(wr)));
     if r.hot_streak {
-        ui.label(RichText::new("En racha").color(CYAN).small());
+        ui.label(RichText::new(t("En racha")).color(CYAN).small());
     }
 }
 
@@ -80,7 +81,7 @@ fn wr_bar(ui: &mut egui::Ui, wins: i64, losses: i64, width: f32) {
     ui.vertical(|ui| {
         ui.set_width(width);
         ui.label(
-            RichText::new(format!("{wr:.0}% · {wins}V {losses}D")).small().color(if wr >= 50.0 {
+            RichText::new(tf("{}% · {}V {}D", &[&format!("{wr:.0}"), &wins, &losses])).small().color(if wr >= 50.0 {
                 Color32::from_gray(220)
             } else {
                 DIM
@@ -141,20 +142,20 @@ pub fn ago_secs(unix: u64) -> String {
 
 fn ago_text(s: i64) -> String {
     match s {
-        s if s < 3600 => format!("hace {} min", (s / 60).max(1)),
-        s if s < 86_400 => format!("hace {} h", s / 3600),
-        s if s < 2 * 86_400 => "ayer".into(),
-        s => format!("hace {} días", s / 86_400),
+        s if s < 3600 => tf("hace {} min", &[&(s / 60).max(1)]),
+        s if s < 86_400 => tf("hace {} h", &[&(s / 3600)]),
+        s if s < 2 * 86_400 => t("ayer").into(),
+        s => tf("hace {} días", &[&(s / 86_400)]),
     }
 }
 
-fn queue_name(t: &str) -> &str {
-    match t {
-        "SOLORANKED" => "Clasificatoria solo/dúo",
-        "FLEXRANKED" => "Clasificatoria flexible",
-        "NORMAL" => "Normal",
+fn queue_name(q: &str) -> &str {
+    match q {
+        "SOLORANKED" => t("Clasificatoria solo/dúo"),
+        "FLEXRANKED" => t("Clasificatoria flexible"),
+        "NORMAL" => t("Normal"),
         "ARAM" => "ARAM",
-        "ARENA" => "Arena",
+        "ARENA" => t("Arena"),
         "URF" | "ARURF" => "URF",
         other => other,
     }
@@ -188,7 +189,7 @@ impl App {
 
     fn riot_id_link(&mut self, ui: &mut egui::Ui, s: &Snapshot, name: &str, tag: &str, own: bool, region: &str) {
         let text = RichText::new(name).strong().color(if own { BRONZE } else { Color32::from_gray(230) });
-        let r = ui.add(egui::Label::new(text).selectable(false).sense(Sense::click())).on_hover_text(format!("{name}#{tag} · ver perfil"));
+        let r = ui.add(egui::Label::new(text).selectable(false).sense(Sense::click())).on_hover_text(tf("{}#{} · ver perfil", &[&name, &tag]));
         if r.clicked() {
             self.search_text = format!("{name}#{tag}");
             self.search_region = region.to_string();
@@ -202,27 +203,27 @@ impl App {
         if s.players.is_empty() {
             let msg = match s.phase.as_str() {
                 "ChampSelect" => {
-                    "En clasificatoria Riot oculta los nombres de tus aliados durante la selección. \
-                     Los 10 jugadores aparecerán al empezar la partida."
+                    t("En clasificatoria Riot oculta los nombres de tus aliados durante la selección. \
+                     Los 10 jugadores aparecerán al empezar la partida.")
                 }
-                "GameStart" | "InProgress" => "Cargando jugadores…",
-                _ => "Los jugadores aparecerán en la selección de campeón (si sus nombres son visibles) y al empezar la partida.",
+                "GameStart" | "InProgress" => t("Cargando jugadores…"),
+                _ => t("Los jugadores aparecerán en la selección de campeón (si sus nombres son visibles) y al empezar la partida."),
             };
-            super::empty_state(ui, "Sin partida", msg);
+            super::empty_state(ui, t("Sin partida"), msg);
             return;
         }
         let Some(data) = s.data.clone() else {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Cargando…");
+                ui.label(t("Cargando…"));
             });
             return;
         };
         let wide = ui.available_width() >= WIDE;
         if !wide {
-            ui.label(RichText::new("Ensancha la ventana para verlo como tabla.").size(12.0).color(DIM));
+            ui.label(RichText::new(t("Ensancha la ventana para verlo como tabla.")).size(12.0).color(DIM));
         }
-        for (blue, title, color) in [(true, "Equipo azul", BLUE_TEAM), (false, "Equipo rojo", RED_TEAM)] {
+        for (blue, title, color) in [(true, t("Equipo azul"), BLUE_TEAM), (false, t("Equipo rojo"), RED_TEAM)] {
             let list: Vec<Player> = s.players.iter().filter(|p| p.blue == blue).cloned().collect();
             if list.is_empty() {
                 continue;
@@ -239,7 +240,7 @@ impl App {
                 color,
             );
             if wide {
-                header(ui, r, &self.live_cols, &["Rango", "Winrate", "Con el campeón", "T. anterior"]);
+                header(ui, r, &self.live_cols, &[t("Rango"), t("Winrate"), t("Con el campeón"), t("T. anterior")]);
             }
             for p in &list {
                 self.live_row(ui, s, &data, p, wide, color);
@@ -304,7 +305,7 @@ impl App {
                                 if let Some((_, _, play, win)) = champ {
                                     let wr = *win as f64 * 100.0 / (*play).max(1) as f64;
                                     ui.label(
-                                        RichText::new(format!("Campeón {wr:.0}% ({play})")).small().color(wr_color(wr)),
+                                        RichText::new(tf("Campeón {}% ({})", &[&format!("{wr:.0}"), play])).small().color(wr_color(wr)),
                                     );
                                 }
                             });
@@ -327,9 +328,9 @@ impl App {
                     let (t, c) = tier_short(&r.tier, r.division);
                     RichText::new(format!("{t} / {} LP", r.lp)).color(c).strong()
                 }
-                None => RichText::new("Sin clasificar").color(DIM),
+                None => RichText::new(t("Sin clasificar")).color(DIM),
             },
-            Some(Load::Err(_)) => RichText::new("No disponible").color(DIM).small(),
+            Some(Load::Err(_)) => RichText::new(t("No disponible")).color(DIM).small(),
             _ => RichText::new("…").color(DIM),
         };
         if width > 0.0 {
@@ -346,10 +347,10 @@ impl App {
 
     pub(super) fn own_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         if self.cfg.own_riot_id.is_empty() {
-            super::empty_state(ui, "Sin perfil propio", "Configura tu cuenta en Ajustes → Perfil propio.");
+            super::empty_state(ui, t("Sin perfil propio"), t("Configura tu cuenta en Ajustes → Perfil propio."));
             ui.add_space(8.0);
             if let Some(id) = &s.client_riot_id {
-                if ui.button(format!("Usar la cuenta del cliente ({id})")).clicked() {
+                if ui.button(tf("Usar la cuenta del cliente ({})", &[id])).clicked() {
                     self.cfg.own_riot_id = id.clone();
                     self.cfg.own_region = s.own_or_client_region(&self.cfg);
                     self.cfg.region = Config::load().region;
@@ -360,10 +361,13 @@ impl App {
             return;
         }
         ui.horizontal(|ui| {
-            ui.add_space((ui.available_width() - 86.0).max(0.0));
-            if ui.small_button("Actualizar").clicked() {
-                let _ = self.tx.send(Cmd::LoadOwn);
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Margen para la barra de desplazamiento, como en las tarjetas.
+                ui.add_space(6.0);
+                if ui.small_button(t("Actualizar")).clicked() {
+                    let _ = self.tx.send(Cmd::LoadOwn);
+                }
+            });
         });
         match &s.own {
             Some(view) => self.profile_load(ui, s, view),
@@ -388,22 +392,22 @@ impl App {
     }
 
     pub(super) fn search_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
-        card(ui, "Buscar invocador", |ui| {
+        card(ui, t("Buscar invocador"), |ui| {
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 170.0).max(120.0);
-                let edit = ui.add(egui::TextEdit::singleline(&mut self.search_text).hint_text("Nombre#TAG").desired_width(w));
+                let edit = ui.add(egui::TextEdit::singleline(&mut self.search_text).hint_text(t("Nombre#TAG")).desired_width(w));
                 egui::ComboBox::from_id_salt("region").selected_text(&self.search_region).width(70.0).show_ui(ui, |ui| {
                     for r in REGIONS {
                         ui.selectable_value(&mut self.search_region, r.to_string(), r);
                     }
                 });
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if super::primary(ui, true, "Buscar").clicked() || enter {
+                if super::primary(ui, true, t("Buscar")).clicked() || enter {
                     self.do_search(s);
                 }
             });
             if !self.search_text.is_empty() && !self.search_text.contains('#') {
-                ui.label(RichText::new("Escribe el Riot ID completo: Nombre#TAG").size(12.0).color(DIM));
+                ui.label(RichText::new(t("Escribe el Riot ID completo: Nombre#TAG")).size(12.0).color(DIM));
             }
         });
         if let Some(view) = &s.search {
@@ -417,13 +421,13 @@ impl App {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Cargando de OP.GG…");
+                    ui.label(t("Cargando de OP.GG…"));
                 });
             }
             Load::Err(e) => {
-                card(ui, "No encontrado", |ui| {
+                card(ui, t("No encontrado"), |ui| {
                     ui.label(RichText::new(e).color(LOSS));
-                    ui.label(RichText::new("Comprueba el Riot ID (Nombre#TAG) y la región.").size(12.0).color(DIM));
+                    ui.label(RichText::new(t("Comprueba el Riot ID (Nombre#TAG) y la región.")).size(12.0).color(DIM));
                 });
             }
             Load::Ok(v) => self.profile_view(ui, s, v),
@@ -441,11 +445,11 @@ impl App {
                 ui.label(name);
                 ui.label(RichText::new(format!("#{}", p.tag_line)).size(15.0).color(DIM));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("Nivel {} · {}", p.level, v.region)).size(12.0).color(DIM));
+                    ui.label(RichText::new(tf("Nivel {} · {}", &[&p.level, &v.region])).size(12.0).color(DIM));
                 });
             });
             ui.add_space(6.0);
-            for (title, rank) in [("Solo/dúo", p.solo.as_ref()), ("Flexible", p.flex.as_ref())] {
+            for (title, rank) in [(t("Solo/dúo"), p.solo.as_ref()), (t("Flexible"), p.flex.as_ref())] {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(70.0, 20.0), Sense::hover());
                     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, FontId::proportional(12.5), DIM);
@@ -456,14 +460,14 @@ impl App {
                 let (name, color) = tier_long(t, *d);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(70.0, 20.0), Sense::hover());
-                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Anterior", FontId::proportional(12.5), DIM);
+                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, crate::i18n::t("Anterior|rango de la temporada anterior, en el perfil"), FontId::proportional(12.5), DIM);
                     ui.label(RichText::new(name).color(color));
                 });
             }
         });
 
         if !p.champions.is_empty() {
-            card(ui, "Campeones más jugados", |ui| {
+            card(ui, t("Campeones más jugados"), |ui| {
                 for (id, name, play, win) in p.champions.iter().take(5) {
                     ui.horizontal(|ui| {
                         self.icon(ui, &champ_icon(*id), 30.0);
@@ -471,7 +475,7 @@ impl App {
                         ui.label(RichText::new(data.champs.get(id).map(|e| e.name.as_str()).unwrap_or(name)).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(RichText::new(format!("{wr:.0}%")).strong().color(wr_color(wr)));
-                            ui.label(RichText::new(format!("{play} partidas")).size(12.0).color(DIM));
+                            ui.label(RichText::new(tf("{} partidas", &[play])).size(12.0).color(DIM));
                         });
                     });
                 }
@@ -479,7 +483,7 @@ impl App {
         }
 
         if !v.matches.is_empty() {
-            section(ui, "Últimas partidas");
+            section(ui, t("Últimas partidas"));
             for m in &v.matches {
                 self.match_row(ui, s, &data, m, &v.region);
             }
@@ -500,7 +504,7 @@ impl App {
                     self.icon(ui, &champ_icon(m.champion_id), 36.0);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(if m.win { "Victoria" } else { "Derrota" }).color(tint).strong());
+                            ui.label(RichText::new(if m.win { t("Victoria") } else { t("Derrota") }).color(tint).strong());
                             ui.label(RichText::new(format!("{}/{}/{}", m.kills, m.deaths, m.assists)).strong());
                             ui.label(RichText::new(format!("{} CS", m.cs)).color(DIM));
                             ui.label(RichText::new(format!("{}:{:02}", m.duration_s / 60, m.duration_s % 60)).color(DIM));
@@ -568,7 +572,7 @@ impl App {
             _ => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Cargando detalle…").small());
+                    ui.label(RichText::new(t("Cargando detalle…")).small());
                 });
                 return;
             }
@@ -580,7 +584,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let perf = self.performance.contains(id);
                     let current = if perf { "perf" } else { "sum" };
-                    match super::segmented_fixed(ui, &[("sum", "Resumen"), ("perf", "Rendimiento")], current, 92.0) {
+                    match super::segmented_fixed(ui, &[("sum", t("Resumen")), ("perf", t("Rendimiento"))], current, 92.0) {
                         Some("perf") => {
                             self.performance.insert(id.to_string());
                         }
@@ -601,7 +605,7 @@ impl App {
                     );
                     if let Some((t, dv)) = &d.avg_tier {
                         let (name, c) = tier_long(t, *dv);
-                        ui.label(RichText::new(format!("Media: {name}")).small().color(c));
+                        ui.label(RichText::new(tf("Media: {}", &[&name])).small().color(c));
                     }
                 });
                 let max_damage = d.teams.iter().flat_map(|t| &t.players).map(|p| p.damage).max().unwrap_or(1);
@@ -634,13 +638,13 @@ impl App {
         let color = if t.blue { BLUE_TEAM } else { RED_TEAM };
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if t.win { "Victoria" } else { "Derrota" }).strong().color(if t.win { WIN } else { LOSS }));
-            ui.label(RichText::new(if t.blue { "(Equipo azul)" } else { "(Equipo rojo)" }).color(color));
-            ui.label(RichText::new(format!("{} asesinatos · {} oro", t.kills, kilo(t.gold))).small().color(DIM));
+            ui.label(RichText::new(if t.win { crate::i18n::t("Victoria") } else { crate::i18n::t("Derrota") }).strong().color(if t.win { WIN } else { LOSS }));
+            ui.label(RichText::new(if t.blue { crate::i18n::t("(Equipo azul)") } else { crate::i18n::t("(Equipo rojo)") }).color(color));
+            ui.label(RichText::new(tf("{} asesinatos · {} oro", &[&t.kills, &kilo(t.gold)])).small().color(DIM));
         });
         if wide {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
-            header(ui, r, &self.detail_cols, &["KDA", "Daño", "Oro", "CS", "Guard.", "Objetos"]);
+            header(ui, r, &self.detail_cols, &["KDA", crate::i18n::t("Daño"), crate::i18n::t("Oro|cabecera de columna: oro conseguido en la partida"), "CS", crate::i18n::t("Guard."), crate::i18n::t("Objetos")]);
         }
         // MVP: mejor OP Score de la partida; ACE: mejor del equipo perdedor.
         let best = t.players.iter().map(|p| p.op_score).fold(f64::MIN, f64::max);
@@ -727,7 +731,7 @@ impl App {
                                 }
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new(format!("{} daño · {} · {} CS", thousands(p.damage), kilo(p.gold), p.cs))
+                                    RichText::new(tf("{} daño · {} · {} CS", &[&thousands(p.damage), &kilo(p.gold), &p.cs]))
                                         .small()
                                         .color(DIM),
                                 );
@@ -748,7 +752,7 @@ impl App {
             Some(_) => Color32::from_rgb(170, 140, 240),
             None => DIM,
         };
-        ui.label(RichText::new(txt).small().color(color)).on_hover_text("OP Score de OP.GG (0-10)");
+        ui.label(RichText::new(txt).small().color(color)).on_hover_text(t("OP Score de OP.GG (0-10)"));
     }
 
     /// Objetos en dos filas de 3 (+ abalorio) para que la tabla sea compacta.

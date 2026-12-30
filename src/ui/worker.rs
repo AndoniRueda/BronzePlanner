@@ -3,6 +3,7 @@
 
 use super::assets::{cdn_agent, Source, StaticData};
 use crate::config::Config;
+use crate::i18n::t;
 use crate::import::{self, GameData, Store};
 use crate::lcu::{self, Lcu};
 use crate::opgg::{self, Build, GameDetail, Match, OpGg, Profile};
@@ -511,9 +512,9 @@ impl Worker {
     /// Importación manual desde la ventana (todo o solo hechizos).
     fn import(&mut self, spells_only: bool) -> (bool, String) {
         let (Some(lcu), Some(gd), Some(b)) = (self.lcu.as_ref(), self.gd.as_ref(), self.build.as_ref()) else {
-            return (false, "No hay build cargada".into());
+            return (false, t("No hay build cargada").into());
         };
-        let Some(c) = self.state().champ.clone() else { return (false, "No hay campeón".into()) };
+        let Some(c) = self.state().champ.clone() else { return (false, t("No hay campeón").into()) };
         let mut cfg = Config::load();
         if spells_only {
             cfg.import_runes = false;
@@ -521,8 +522,8 @@ impl Worker {
             cfg.import_spells = true;
         }
         match import::import(lcu, gd, b, c.id, &c.pos, c.mode, &cfg) {
-            Ok(()) if spells_only => (true, "Hechizos actualizados".into()),
-            Ok(()) => (true, "Importado".into()),
+            Ok(()) if spells_only => (true, t("Hechizos actualizados").into()),
+            Ok(()) => (true, t("Importado").into()),
             Err(e) => (false, e),
         }
     }

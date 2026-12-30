@@ -10,6 +10,7 @@ mod app;
 mod autostart;
 mod benchmark;
 mod config;
+mod i18n;
 mod import;
 mod lcu;
 mod log;
@@ -94,11 +95,11 @@ fn main() {
 /// - Copia instalada con el proceso de fondo ya en marcha: abre la ventana.
 /// - Copia instalada sin proceso de fondo (inicio de Windows): arranca en segundo plano.
 fn double_click() {
+    config::Config::load(); // aplica el idioma elegido a los avisos
     if !autostart::is_installed_copy() {
         match autostart::install() {
             Ok(()) => win::spawn_ui(&autostart::installed_exe()),
-            Err(e) => win::error_box(&format!("No se pudo instalar Bronze Planner:
-{e}")),
+            Err(e) => win::error_box(&i18n::tf("No se pudo instalar Bronze Planner:\n{}", &[&e])),
         }
     } else if win::daemon_running() {
         win::open_ui();

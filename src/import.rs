@@ -197,18 +197,18 @@ pub fn import(
     let mut errors = Vec::new();
     if cfg.import_runes {
         if let Err(e) = apply_runes(lcu, b, &title) {
-            errors.push(format!("runas: {e}"));
+            errors.push(crate::i18n::tf("runas: {}", &[&e]));
         }
     }
     if cfg.import_items {
         let support = if pos == "support" { gd.support_item(b) } else { None };
         if let Err(e) = apply_items(lcu, gd.summoner_id, b, &title, champ_id, mode, support) {
-            errors.push(format!("objetos: {e}"));
+            errors.push(crate::i18n::tf("objetos: {}", &[&e]));
         }
     }
     if cfg.import_spells {
         if let Err(e) = apply_spells(lcu, &b.spells, cfg.flash_on_f) {
-            errors.push(format!("hechizos: {e}"));
+            errors.push(crate::i18n::tf("hechizos: {}", &[&e]));
         }
     }
     if errors.is_empty() {
@@ -343,7 +343,7 @@ pub fn item_blocks(b: &Build, support_item: Option<i64>) -> Vec<(String, Vec<i64
     let mut main: Vec<i64> = core_block.clone();
     main.extend(slots.iter().filter_map(|(p, _)| *p));
 
-    let mut out = vec![(skill_hint(&b.skill_order), b.starters.clone()), ("Núcleo".to_string(), core_block)];
+    let mut out = vec![(skill_hint(&b.skill_order), b.starters.clone()), (crate::i18n::t("Núcleo").to_string(), core_block)];
     for (n, (primary, pool)) in slots.iter().enumerate() {
         // Opciones más populares para ese hueco, como en U.GG: una alternativa puede repetirse
         // entre huecos si no hay nada mejor.
@@ -356,7 +356,7 @@ pub fn item_blocks(b: &Build, support_item: Option<i64>) -> Vec<(String, Vec<i64
                 ids.push(*id);
             }
         }
-        out.push((format!("{}º objeto", n + 4), ids));
+        out.push((crate::i18n::tf("{}º objeto", &[&(n + 4)]), ids));
     }
     out
 }
@@ -391,11 +391,11 @@ pub fn skill_priority(order: &[String]) -> Vec<&'static str> {
 /// Título del bloque de iniciales: "Max Q>E>W · Inicio E-Q-W" (corto para que no se corte en la tienda).
 fn skill_hint(order: &[String]) -> String {
     if order.is_empty() {
-        return "Iniciales".into();
+        return crate::i18n::t("Iniciales").into();
     }
     let max = skill_priority(order).join(">");
     let start = order.iter().take(3).map(String::as_str).collect::<Vec<_>>().join("-");
-    format!("Max {max} · Inicio {start}")
+    crate::i18n::tf("Max {} · Inicio {}", &[&max, &start])
 }
 
 #[cfg(test)]
@@ -404,6 +404,7 @@ mod tests {
 
     #[test]
     fn skill_hint_works() {
+        crate::i18n::set("es");
         let o: Vec<String> = "E Q W Q Q R Q E Q E R E E W W".split(' ').map(String::from).collect();
         assert_eq!(skill_hint(&o), "Max Q>E>W · Inicio E-Q-W");
     }

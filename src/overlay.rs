@@ -1303,7 +1303,7 @@ unsafe fn paint_cs(hdc: HDC) {
         let (txt, color) = if d >= 0.0 { (format!("+{d:.1}"), BLUE) } else { (format!("−{:.1}", -d), RED) };
         draw_text(hdc, &txt, row(x), color, 0);
         x += text_width(hdc, &txt) + s(8);
-        draw_text(hdc, &format!("{} {ref_cs:.1}", benchmark::TIER_NAMES[tier]), row(x), DIM, 0);
+        draw_text(hdc, &format!("{} {ref_cs:.1}", benchmark::tier_name(tier)), row(x), DIM, 0);
     }
     SelectObject(hdc, old);
     DeleteObject(f);

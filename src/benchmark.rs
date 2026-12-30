@@ -12,7 +12,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const SOURCE_URL: &str = "https://amitilted.com/stats/cs-per-minute";
 pub const TIERS: [&str; 8] = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER"];
-pub const TIER_NAMES: [&str; 8] = ["Hierro", "Bronce", "Plata", "Oro", "Platino", "Esmeralda", "Diamante", "Maestro+"];
+/// Nombre del rango `i` de `TIERS`, en el idioma de la interfaz.
+pub fn tier_name(i: usize) -> &'static str {
+    use crate::i18n::t;
+    match i {
+        0 => t("Hierro"),
+        1 => t("Bronce"),
+        2 => t("Plata"),
+        3 => t("Oro"),
+        4 => t("Platino"),
+        5 => t("Esmeralda"),
+        6 => t("Diamante"),
+        _ => t("Maestro+"),
+    }
+}
 
 /// (típico = jugador del medio, top 25 %) por rango (8) y rol (top, jungla, mid, adc, support).
 pub type Table = [[(f32, f32); 5]; 8];

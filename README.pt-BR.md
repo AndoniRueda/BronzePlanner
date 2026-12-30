@@ -33,6 +33,7 @@ Ao travar o campeão, o Bronze Planner importa a build mais jogada do OP.GG para
 | **Diferença de ouro** | Embaixo do KDA de cada jogador ao apertar TAB, em relação ao rival da mesma linha do placar (+ em azul, − em vermelho). Acompanha o placar se você arrastá-lo ou se as linhas forem reordenadas. **Em ranqueadas vem desativada por padrão** ([por quê](#regras-da-riot)). |
 | **CS por minuto** | Sempre visível: seu CS/min em relação à média de um elo (por padrão, dois acima do seu). |
 | **Perfis** | Os 10 jogadores da partida, seu perfil e um buscador com elo, campeões mais jogados e histórico. |
+| **Idiomas** | A janela, o ícone da bandeja e o conjunto de itens estão em espanhol, inglês, português, francês, alemão, italiano, russo, chinês simplificado e coreano. Por padrão usa o idioma do Windows; mude em **Configurações → Idioma**. |
 
 Detecta a fila (ranqueada, normal, ARAM, URF ou Nexus Blitz) e a posição atribuída. Em partidas às cegas usa a posição mais jogada do campeão.
 
@@ -42,7 +43,7 @@ Detecta a fila (ranqueada, normal, ARAM, URF ou Nexus Blitz) e a posição atrib
 <tr>
 <td align="center"><img src="docs/img/ui_build.png" width="270" alt="Aba Build"><br><sub>Build importada</sub></td>
 <td align="center"><img src="docs/img/ui_search.png" width="270" alt="Buscador de perfis"><br><sub>Buscador de perfis</sub></td>
-<td align="center"><img src="docs/img/ui_settings.png" width="270" alt="Ajustes"><br><sub>Ajustes</sub></td>
+<td align="center"><img src="docs/img/ui_settings.png" width="270" alt="Configurações"><br><sub>Configurações</sub></td>
 </tr>
 </table>
 
@@ -115,7 +116,7 @@ Pelo terminal também há comandos:
 | `bronzeplanner.exe ui` | Abre a janela. |
 | `bronzeplanner.exe console` | Executa a partir da pasta atual mostrando o log (depuração, sem instalar). |
 
-A configuração fica em `%LOCALAPPDATA%\bronzePlanner\config.json` e é editada pela aba **Ajustes** (Configurações). O log fica na mesma pasta.
+A configuração fica em `%LOCALAPPDATA%\bronzePlanner\config.json` e é editada pela aba **Configurações**. O log fica na mesma pasta.
 
 ### Compilar
 
@@ -156,9 +157,9 @@ O Bronze Planner se atualiza sozinho, sem você precisar fazer nada:
 2. Se houver uma versão mais nova, baixa o `.exe` e sua assinatura (`bronzeplanner.exe.sig`).
 3. **Só a instala se a assinatura for do autor.** Cada versão é assinada com uma chave Ed25519 que não está no GitHub, e o programa leva dentro a chave pública para verificá-la. A assinatura cobre o conteúdo do `.exe` e seu número de versão. Assim, mesmo que alguém invadisse a conta do GitHub, não conseguiria enfiar um executável modificado nem fazer uma versão antiga passar por nova.
 4. Instala com o LoL fechado ou no menu principal e com a janela do Bronze Planner fechada, **nunca na seleção de campeões nem em partida**. Leva menos de um segundo e mantém suas configurações.
-5. Ao abrir a janela você verá "Actualizado a la v…" (Atualizado para a v…).
+5. Ao abrir a janela você verá "Atualizado para a v…".
 
-Pode ser desativado em **Ajustes → Actualizaciones** (Configurações → Atualizações), onde também há um botão **Buscar ahora** (Buscar agora).
+Pode ser desativado em **Configurações → Atualizações**, onde também há um botão **Buscar agora**.
 
 ## Regras da Riot
 
@@ -166,7 +167,7 @@ A Riot não permite ferramentas que deem informações da partida que o jogador 
 - **Builds, habilidades e CS/min** são dados públicos ou seus, como os de qualquer site de builds.
 - **A diferença de ouro** é calculada apenas com os itens que o jogo mostra enquanto você vê cada rival, e lembra os últimos vistos assim como o placar.
 
-Mesmo assim, a Riot não a aprovou expressamente, então **em ranqueadas ela não é exibida**. Ele sabe disso pela fila informada pelo client, e se não conseguir saber, também não a exibe. Se quiser vê-la também nessas filas, ative em **Ajustes → En partida → También en clasificatorias** (Configurações → Em partida → Também em ranqueadas), por sua conta e risco. Em normais, ARAM e demais filas funciona sempre.
+Mesmo assim, a Riot não a aprovou expressamente, então **em ranqueadas ela não é exibida**. Ele sabe disso pela fila informada pelo client, e se não conseguir saber, também não a exibe. Se quiser vê-la também nessas filas, ative em **Configurações → Em partida → Também em ranqueadas** (Configurações → Em partida → Também em ranqueadas), por sua conta e risco. Em normais, ARAM e demais filas funciona sempre.
 
 ## Privacidade e segurança
 
@@ -189,7 +190,7 @@ Só se conecta a estes serviços, sempre por HTTPS:
 - **Builds, perfis e histórico:** [OP.GG](https://op.gg), por meio de seu servidor MCP público.
 - **Ícones:** client do LoL e [CommunityDragon](https://communitydragon.org).
 - **CS por minuto de referência por elo e função:** [amitilted.com — CS per minute by rank](https://amitilted.com/stats/cs-per-minute). São partidas de solo/duo da América do Norte calculadas a partir da API oficial da Riot.
-  - O programa inclui uma cópia da tabela (patches 25.24–26.20) e a atualiza a partir da página a cada X dias (configurável em Ajustes).
+  - O programa inclui uma cópia da tabela (patches 25.24–26.20) e a atualiza a partir da página a cada X dias (configurável em Configurações).
   - É comparado com o "jogador típico" (a mediana) do elo escolhido.
 
 ## Autor
