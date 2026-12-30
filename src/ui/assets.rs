@@ -8,10 +8,13 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CDN: &str = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/";
 const LOADER_THREADS: usize = 4;
+/// Espera antes de volver a pedir un icono que no se pudo descargar.
+const RETRY: Duration = Duration::from_secs(60);
+const ASSETS: &str = "/lol-game-data/assets/";
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -34,7 +37,7 @@ pub fn champ_icon(id: i64) -> String {
 }
 
 fn cdn_url(path: &str) -> String {
-    format!("{CDN}{}", path.trim_start_matches("/lol-game-data/assets/").to_lowercase())
+    format!("{CDN}{}", path.trim_start_matches(ASSETS).to_lowercase())
 }
 
 /// Fuente de ficheros del cliente: la API local o CommunityDragon.
@@ -109,7 +112,7 @@ impl StaticData {
 enum Img {
     Loading,
     Ready(Arc<[u8]>),
-    Failed,
+    Failed(Instant),
 }
 
 /// Caché de iconos con descarga en segundo plano.
@@ -131,16 +134,18 @@ impl Images {
         Self { map, tx }
     }
 
-    /// Bytes del icono si ya está descargado; si no, lo pide (una sola vez).
+    /// Bytes del icono si ya está descargado; si no, lo pide (una vez, o de nuevo al minuto si falló).
+    /// Solo rutas de iconos del cliente: la petición local lleva la contraseña del cliente.
     pub fn get(&self, path: &str) -> Option<Arc<[u8]>> {
-        if path.is_empty() {
+        if !path.starts_with(ASSETS) || path.contains("..") {
             return None;
         }
         let mut map = self.map.lock().unwrap();
         match map.get(path) {
             Some(Img::Ready(b)) => Some(b.clone()),
-            Some(_) => None,
-            None => {
+            Some(Img::Loading) => None,
+            Some(Img::Failed(at)) if at.elapsed() < RETRY => None,
+            _ => {
                 map.insert(path.to_string(), Img::Loading);
                 let _ = self.tx.send(path.to_string());
                 None
@@ -167,7 +172,7 @@ fn loader(rx: Arc<Mutex<Receiver<String>>>, map: Arc<Mutex<HashMap<String, Img>>
             std::io::Read::read_to_end(&mut r.into_reader(), &mut buf).ok()?;
             Some(buf)
         });
-        let img = bytes.map(|b| Img::Ready(b.into())).unwrap_or(Img::Failed);
+        let img = bytes.map(|b| Img::Ready(b.into())).unwrap_or_else(|| Img::Failed(Instant::now()));
         map.lock().unwrap().insert(path, img);
         ctx.request_repaint();
     }

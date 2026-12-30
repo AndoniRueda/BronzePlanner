@@ -108,13 +108,27 @@ fn value_bar(ui: &mut egui::Ui, value: i64, max: i64, width: f32, color: Color32
     });
 }
 
-/// 24043 -> "24.043".
+/// Separadores de miles y decimales del idioma de la interfaz.
+fn separators() -> (char, char) {
+    use crate::i18n::Lang;
+    match crate::i18n::current() {
+        Lang::En | Lang::Zh | Lang::Ko => (',', '.'),
+        Lang::Fr | Lang::Ru => (' ', ','),
+        Lang::Es | Lang::Pt | Lang::De | Lang::It => ('.', ','),
+    }
+}
+
+/// 24043 -> "24.043" (o "24,043" / "24 043" según el idioma).
 fn thousands(n: i64) -> String {
+    thousands_with(n, separators().0)
+}
+
+fn thousands_with(n: i64, sep: char) -> String {
     let s = n.abs().to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push('.');
+            out.push(sep);
         }
         out.push(c);
     }
@@ -125,9 +139,22 @@ fn thousands(n: i64) -> String {
     }
 }
 
+/// Número con `places` decimales y la coma o el punto del idioma.
+fn decimal(x: f64, places: usize) -> String {
+    decimal_with(x, places, separators().1)
+}
+
+fn decimal_with(x: f64, places: usize, sep: char) -> String {
+    format!("{x:.places$}").replace('.', &sep.to_string())
+}
+
 /// 16634 -> "16,6k".
 fn kilo(n: i64) -> String {
-    format!("{:.1}k", n as f64 / 1000.0).replace('.', ",")
+    kilo_with(n, separators().1)
+}
+
+fn kilo_with(n: i64, sep: char) -> String {
+    format!("{}k", decimal_with(n as f64 / 1000.0, 1, sep))
 }
 
 fn ago(iso: &str) -> String {
@@ -187,13 +214,13 @@ impl App {
         }
     }
 
-    fn riot_id_link(&mut self, ui: &mut egui::Ui, s: &Snapshot, name: &str, tag: &str, own: bool, region: &str) {
+    fn riot_id_link(&mut self, ui: &mut egui::Ui, name: &str, tag: &str, own: bool, region: &str) {
         let text = RichText::new(name).strong().color(if own { BRONZE } else { Color32::from_gray(230) });
         let r = ui.add(egui::Label::new(text).selectable(false).sense(Sense::click())).on_hover_text(tf("{}#{} · ver perfil", &[&name, &tag]));
         if r.clicked() {
             self.search_text = format!("{name}#{tag}");
             self.search_region = region.to_string();
-            self.do_search(s);
+            self.do_search();
         }
     }
 
@@ -251,7 +278,8 @@ impl App {
     fn live_row(&mut self, ui: &mut egui::Ui, s: &Snapshot, data: &StaticData, p: &Player, wide: bool, team: Color32) {
         let own = self.is_own(s, &p.riot_id());
         let profile = s.profiles.get(&p.riot_id());
-        let region = s.own_or_client_region(&self.cfg);
+        // Región de la partida en curso (la del cliente), no la del perfil propio.
+        let region = s.region.clone();
         egui::Frame::NONE
             .fill(if own { OWN_FILL } else { PANEL })
             .stroke(Stroke::new(1.0_f32, if own { BRONZE } else { team.gamma_multiply(0.35) }))
@@ -274,7 +302,7 @@ impl App {
                         ui.allocate_ui(vec2(150.0, 36.0), |ui| {
                             ui.set_width(150.0);
                             ui.vertical(|ui| {
-                                self.riot_id_link(ui, s, &p.game_name, &p.tag_line, own, &region);
+                                self.riot_id_link(ui, &p.game_name, &p.tag_line, own, &region);
                                 ui.label(RichText::new(format!("#{}", p.tag_line)).small().color(DIM));
                             });
                         });
@@ -299,7 +327,7 @@ impl App {
                         ui.label(RichText::new(t).color(c).strong());
                     } else {
                         ui.vertical(|ui| {
-                            self.riot_id_link(ui, s, &p.game_name, &p.tag_line, own, &region);
+                            self.riot_id_link(ui, &p.game_name, &p.tag_line, own, &region);
                             ui.horizontal(|ui| {
                                 self.rank_cell(ui, profile, 0.0);
                                 if let Some((_, _, play, win)) = champ {
@@ -349,15 +377,11 @@ impl App {
         if self.cfg.own_riot_id.is_empty() {
             super::empty_state(ui, t("Sin perfil propio"), t("Configura tu cuenta en Ajustes → Perfil propio."));
             ui.add_space(8.0);
-            if let Some(id) = &s.client_riot_id {
-                if ui.button(tf("Usar la cuenta del cliente ({})", &[id])).clicked() {
-                    self.cfg.own_riot_id = id.clone();
-                    self.cfg.own_region = s.own_or_client_region(&self.cfg);
-                    self.cfg.region = Config::load().region;
-                    self.save_cfg();
-                    let _ = self.tx.send(Cmd::LoadOwn);
-                }
-            }
+            self.use_client_account(ui, s);
+            return;
+        }
+        if !super::riot_id_ok(&self.cfg.own_riot_id) {
+            super::empty_state(ui, t("Sin perfil propio"), t("Escribe tu Riot ID completo (Nombre#TAG) en Ajustes."));
             return;
         }
         ui.horizontal(|ui| {
@@ -365,19 +389,19 @@ impl App {
                 // Margen para la barra de desplazamiento, como en las tarjetas.
                 ui.add_space(6.0);
                 if ui.small_button(t("Actualizar")).clicked() {
-                    let _ = self.tx.send(Cmd::LoadOwn);
+                    self.load_own();
                 }
             });
         });
         match &s.own {
             Some(view) => self.profile_load(ui, s, view),
-            None => {
-                let _ = self.tx.send(Cmd::LoadOwn);
-            }
+            // Una sola vez (no en cada frame mientras llega la respuesta).
+            None if self.own_sent.is_none() => self.load_own(),
+            None => {}
         }
     }
 
-    pub(super) fn do_search(&mut self, _s: &Snapshot) {
+    pub(super) fn do_search(&mut self) {
         let text = self.search_text.trim().to_string();
         if let Some((name, tag)) = text.rsplit_once('#') {
             if !name.is_empty() && !tag.is_empty() {
@@ -403,7 +427,7 @@ impl App {
                 });
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if super::primary(ui, true, t("Buscar")).clicked() || enter {
-                    self.do_search(s);
+                    self.do_search();
                 }
             });
             if !self.search_text.is_empty() && !self.search_text.contains('#') {
@@ -482,6 +506,9 @@ impl App {
             });
         }
 
+        if let Some(e) = &v.matches_error {
+            ui.label(RichText::new(tf("No se pudo cargar el historial: {}", &[e])).size(12.0).color(LOSS));
+        }
         if !v.matches.is_empty() {
             section(ui, t("Últimas partidas"));
             for m in &v.matches {
@@ -584,7 +611,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let perf = self.performance.contains(id);
                     let current = if perf { "perf" } else { "sum" };
-                    match super::segmented_fixed(ui, &[("sum", t("Resumen")), ("perf", t("Rendimiento"))], current, 92.0) {
+                    match super::segmented(ui, &[("sum", t("Resumen")), ("perf", t("Rendimiento"))], current, 92.0) {
                         Some("perf") => {
                             self.performance.insert(id.to_string());
                         }
@@ -613,11 +640,12 @@ impl App {
                 if self.performance.contains(id) {
                     self.performance_view(ui, s, &d.teams, max_damage, region);
                 } else {
+                    let badges = mvp_ace(&d.teams);
                     // Equipo azul primero.
-                    let mut teams = d.teams.clone();
+                    let mut teams: Vec<&TeamDetail> = d.teams.iter().collect();
                     teams.sort_by_key(|t| !t.blue);
-                    for t in &teams {
-                        self.team_detail(ui, s, data, t, max_damage, wide, region);
+                    for t in teams {
+                        self.team_detail(ui, s, data, t, max_damage, wide, region, badges);
                     }
                 }
             },
@@ -634,6 +662,7 @@ impl App {
         max_damage: i64,
         wide: bool,
         region: &str,
+        (mvp, ace): (Option<&PlayerDetail>, Option<&PlayerDetail>),
     ) {
         let color = if t.blue { BLUE_TEAM } else { RED_TEAM };
         ui.add_space(6.0);
@@ -646,12 +675,10 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
             header(ui, r, &self.detail_cols, &["KDA", crate::i18n::t("Daño"), crate::i18n::t("Oro|cabecera de columna: oro conseguido en la partida"), "CS", crate::i18n::t("Guard."), crate::i18n::t("Objetos")]);
         }
-        // MVP: mejor OP Score de la partida; ACE: mejor del equipo perdedor.
-        let best = t.players.iter().map(|p| p.op_score).fold(f64::MIN, f64::max);
         for p in &t.players {
-            let badge = if p.op_rank == 1 {
+            let badge = if mvp.is_some_and(|m| std::ptr::eq(m, p)) {
                 Some("MVP")
-            } else if !t.win && p.op_score == best {
+            } else if ace.is_some_and(|a| std::ptr::eq(a, p)) {
                 Some("ACE")
             } else {
                 None
@@ -696,7 +723,7 @@ impl App {
                         ui.allocate_ui(vec2(130.0, 30.0), |ui| {
                             ui.set_width(130.0);
                             ui.vertical(|ui| {
-                                self.riot_id_link(ui, s, &p.game_name, &p.tag_line, own, region);
+                                self.riot_id_link(ui, &p.game_name, &p.tag_line, own, region);
                                 self.op_label(ui, p, badge);
                             });
                         });
@@ -705,7 +732,7 @@ impl App {
                             ui.set_width(70.0);
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(kda).small().strong());
-                                ui.label(RichText::new(format!("{:.2} KDA", p.kda())).small().color(DIM));
+                                ui.label(RichText::new(format!("{} KDA", decimal(p.kda(), 2))).small().color(DIM));
                             });
                         });
                         cols.push(ui.cursor().left());
@@ -720,7 +747,7 @@ impl App {
                     } else {
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
-                                self.riot_id_link(ui, s, &p.game_name, &p.tag_line, own, region);
+                                self.riot_id_link(ui, &p.game_name, &p.tag_line, own, region);
                                 ui.label(RichText::new(kda).small().strong());
                                 self.op_label(ui, p, badge);
                             });
@@ -744,15 +771,19 @@ impl App {
 
     fn op_label(&self, ui: &mut egui::Ui, p: &PlayerDetail, badge: Option<&str>) {
         let txt = match badge {
-            Some(b) => format!("{b} · {:.1}", p.op_score),
-            None => format!("OP {:.1}", p.op_score),
+            Some(b) => format!("{b} · {}", decimal(p.op_score, 1)),
+            None => format!("OP {}", decimal(p.op_score, 1)),
         };
         let color = match badge {
             Some("MVP") => Color32::from_rgb(240, 200, 90),
             Some(_) => Color32::from_rgb(170, 140, 240),
             None => DIM,
         };
-        ui.label(RichText::new(txt).small().color(color)).on_hover_text(t("OP Score de OP.GG (0-10)"));
+        let mut hint = t("OP Score de OP.GG (0-10)").to_string();
+        if p.op_rank > 0 {
+            hint.push_str(&format!(" · #{}/10", p.op_rank));
+        }
+        ui.label(RichText::new(txt).small().color(color)).on_hover_text(hint);
     }
 
     /// Objetos en dos filas de 3 (+ abalorio) para que la tabla sea compacta.
@@ -780,8 +811,8 @@ impl App {
         max_damage: i64,
         region: &str,
     ) {
-        let mut all: Vec<(bool, PlayerDetail)> =
-            teams.iter().flat_map(|t| t.players.iter().map(move |p| (t.blue, p.clone()))).collect();
+        let mut all: Vec<(bool, &PlayerDetail)> =
+            teams.iter().flat_map(|t| t.players.iter().map(move |p| (t.blue, p))).collect();
         all.sort_by_key(|(_, p)| -p.damage);
         ui.add_space(6.0);
         for (blue, p) in &all {
@@ -797,7 +828,7 @@ impl App {
                         self.icon(ui, &champ_icon(p.champion_id), 24.0);
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
-                                self.riot_id_link(ui, s, &p.game_name, &p.tag_line, own, region);
+                                self.riot_id_link(ui, &p.game_name, &p.tag_line, own, region);
                                 ui.label(RichText::new(format!("#{}", p.tag_line)).small().color(DIM));
                             });
                             let w = (ui.available_width() - 10.0).min(260.0);
@@ -810,7 +841,7 @@ impl App {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(RichText::new(format!("{} CS", p.cs)).small().color(DIM));
                             ui.label(RichText::new(kilo(p.gold)).small().color(DIM));
-                            ui.label(RichText::new(format!("{:.2}", p.kda())).small());
+                            ui.label(RichText::new(decimal(p.kda(), 2)).small());
                             ui.label(RichText::new(format!("{} K", p.kills)).small());
                             ui.label(RichText::new(thousands(p.damage)).small().strong());
                         });
@@ -821,13 +852,55 @@ impl App {
     }
 }
 
-impl Snapshot {
-    /// Región para buscar a jugadores de la partida: la del perfil propio o la del cliente.
-    fn own_or_client_region(&self, cfg: &Config) -> String {
-        if !cfg.own_region.is_empty() {
-            cfg.own_region.clone()
-        } else {
-            crate::opgg::region(&cfg.region)
-        }
+/// MVP: mejor OP Score del equipo ganador; ACE: mejor del perdedor (el primero si hay empate).
+fn mvp_ace(teams: &[TeamDetail]) -> (Option<&PlayerDetail>, Option<&PlayerDetail>) {
+    let best = |win: bool| {
+        teams.iter().filter(|t| t.win == win).flat_map(|t| &t.players).fold(None, |best: Option<&PlayerDetail>, p| {
+            match best {
+                Some(b) if b.op_score >= p.op_score => Some(b),
+                _ => Some(p),
+            }
+        })
+    };
+    (best(true), best(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(name: &str, op_score: f64) -> PlayerDetail {
+        PlayerDetail { game_name: name.into(), op_score, ..Default::default() }
+    }
+
+    #[test]
+    fn mvp_and_ace() {
+        let teams = [
+            TeamDetail { win: false, players: vec![player("a", 6.0), player("b", 8.5), player("c", 8.5)], ..Default::default() },
+            TeamDetail { win: true, players: vec![player("d", 7.0), player("e", 9.0), player("f", 9.0)], ..Default::default() },
+        ];
+        let (mvp, ace) = mvp_ace(&teams);
+        assert_eq!(mvp.map(|p| p.game_name.as_str()), Some("e"));
+        assert_eq!(ace.map(|p| p.game_name.as_str()), Some("b"));
+        assert!(matches!(mvp_ace(&[]), (None, None)));
+    }
+
+    #[test]
+    fn number_formats() {
+        assert_eq!(thousands_with(24043, '.'), "24.043");
+        assert_eq!(thousands_with(-1234567, ','), "-1,234,567");
+        assert_eq!(thousands_with(999, ' '), "999");
+        assert_eq!(kilo_with(16634, ','), "16,6k");
+        assert_eq!(kilo_with(2340, '.'), "2.3k");
+        assert_eq!(decimal_with(2.5, 2, ','), "2,50");
+    }
+
+    #[test]
+    fn relative_times() {
+        crate::i18n::set("es");
+        assert_eq!(ago_text(30), "hace 1 min");
+        assert_eq!(ago_text(7200), "hace 2 h");
+        assert_eq!(ago_text(90_000), "ayer");
+        assert_eq!(ago_text(3 * 86_400), "hace 3 días");
     }
 }
