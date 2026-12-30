@@ -8,6 +8,8 @@ use winreg::enums::HKEY_CURRENT_USER;
 use winreg::RegKey;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Entrada en Configuración → Aplicaciones instaladas (solo para el usuario actual).
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BronzePlanner";
 const VALUE: &str = "bronzePlanner";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -52,6 +54,7 @@ pub fn install() -> Result<(), String> {
     let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY).map_err(|e| e.to_string())?;
     run.set_value(VALUE, &format!("\"{}\"", dst.display())).map_err(|e| e.to_string())?;
     crate::shortcut::ensure(&dst);
+    register_uninstall();
     Command::new(&dst)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -64,15 +67,64 @@ pub fn install() -> Result<(), String> {
     Ok(())
 }
 
+/// Crea o actualiza la entrada de "Aplicaciones instaladas" (versión, icono, desinstalar).
+pub fn register_uninstall() {
+    let exe = installed_exe();
+    let Ok((key, _)) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(UNINSTALL_KEY) else { return };
+    let quoted = format!("\"{}\"", exe.display());
+    let size_kb = std::fs::metadata(&exe).map(|m| (m.len() / 1024) as u32).unwrap_or(0);
+    let _ = key.set_value("DisplayName", &"Bronze Planner");
+    let _ = key.set_value("DisplayVersion", &env!("CARGO_PKG_VERSION"));
+    let _ = key.set_value("Publisher", &env!("CARGO_PKG_AUTHORS"));
+    let _ = key.set_value("DisplayIcon", &quoted);
+    let _ = key.set_value("InstallLocation", &data_dir().display().to_string());
+    let _ = key.set_value("UninstallString", &format!("{quoted} uninstall"));
+    let _ = key.set_value("URLInfoAbout", &env!("CARGO_PKG_REPOSITORY"));
+    let _ = key.set_value("NoModify", &1u32);
+    let _ = key.set_value("NoRepair", &1u32);
+    let _ = key.set_value("EstimatedSize", &size_kb);
+}
+
+/// Quita el programa del inicio de Windows, del menú Inicio y de "Aplicaciones instaladas", y
+/// borra su carpeta (configuración, log e historial incluidos).
 pub fn uninstall() -> Result<(), String> {
     stop()?;
-    if let Ok(run) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE) {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(run) = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE) {
         let _ = run.delete_value(VALUE);
     }
+    let _ = hkcu.delete_subkey_all(UNINSTALL_KEY);
     crate::shortcut::remove();
-    println!("Quitado del inicio de Windows y del menú Inicio, y detenido.");
-    println!("Puedes borrar la carpeta {} si quieres eliminarlo del todo.", data_dir().display());
+    // Un exe en marcha no se puede borrar a sí mismo: una copia temporal espera a que este
+    // proceso termine y borra la carpeta.
+    let tmp = std::env::temp_dir().join("bronzeplanner-uninstall.exe");
+    let started = std::env::current_exe()
+        .and_then(|me| std::fs::copy(me, &tmp))
+        .and_then(|_| {
+            Command::new(&tmp)
+                .arg("uninstall-cleanup")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+                .spawn()
+        });
+    if started.is_err() {
+        println!("Puedes borrar la carpeta {} si quieres eliminarlo del todo.", data_dir().display());
+    }
+    println!("Bronze Planner se ha desinstalado.");
     Ok(())
+}
+
+/// Lo ejecuta la copia temporal: espera a que se libere el exe instalado y borra la carpeta.
+pub fn cleanup_folder() {
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if std::fs::remove_dir_all(data_dir()).is_ok() || !data_dir().exists() {
+            crate::win::info_box(crate::i18n::t("Bronze Planner se ha desinstalado."));
+            return;
+        }
+    }
 }
 
 /// Mensaje si queda abierta una versión anterior que no atiende la petición de cierre.

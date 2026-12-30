@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use tungstenite::Message;
 
 const CHAMP_SELECT_EVENT: &str = "OnJsonApiEvent_lol-champ-select_v1_session";
+const READY_CHECK_EVENT: &str = "OnJsonApiEvent_lol-matchmaking_v1_ready-check";
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// Una conexión con el cliente: dura mientras el cliente esté abierto.
@@ -50,7 +51,7 @@ impl<'a> Session<'a> {
     }
 
     pub fn run(&mut self) -> Result<(), String> {
-        let mut ws = self.lcu.websocket(&[CHAMP_SELECT_EVENT])?;
+        let mut ws = self.lcu.websocket(&[CHAMP_SELECT_EVENT, READY_CHECK_EVENT])?;
         log!("Conectado al cliente; esperando selección de campeón");
         // Por si la app arranca con la selección de campeón ya en marcha.
         if let Ok(s) = self.lcu.get("/lol-champ-select/v1/session") {
@@ -64,6 +65,10 @@ impl<'a> Session<'a> {
                 continue;
             }
             let ev = &v[2];
+            if v[1] == READY_CHECK_EVENT {
+                self.on_ready_check(&ev["data"]);
+                continue;
+            }
             if ev["eventType"] == "Delete" {
                 self.mode = None;
                 self.applied = None;
@@ -72,6 +77,16 @@ impl<'a> Session<'a> {
                 self.notified = None;
             } else {
                 self.on_session(&ev["data"]);
+            }
+        }
+    }
+
+    /// Partida encontrada: aceptarla si el usuario lo activó y aún no ha respondido.
+    fn on_ready_check(&mut self, rc: &Value) {
+        if rc["state"] == "InProgress" && rc["playerResponse"] == "None" && Config::load().auto_accept {
+            match self.lcu.request("POST", "/lol-matchmaking/v1/ready-check/accept", None) {
+                Ok(_) => log!("Partida aceptada automáticamente"),
+                Err(e) => log!("No se pudo aceptar la partida: {e}"),
             }
         }
     }

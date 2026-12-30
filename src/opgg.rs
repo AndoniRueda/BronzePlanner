@@ -28,6 +28,46 @@ pub struct Build {
     pub spells: Vec<i64>,
     /// Orden de subida nivel a nivel, p. ej. ["Q","E","W","Q",...].
     pub skill_order: Vec<String>,
+    /// Fiabilidad de los datos: estadísticas del campeón en esa posición y del núcleo de objetos.
+    pub stats: BuildStats,
+    /// Campeones contra los que este gana (más partidas primero) y los que le ganan a él.
+    pub strong_against: Vec<Counter>,
+    pub weak_against: Vec<Counter>,
+}
+
+/// Estadísticas de OP.GG del campeón en una posición. Tasas entre 0 y 1.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BuildStats {
+    pub play: i64,
+    pub win_rate: f64,
+    pub pick_rate: f64,
+    pub ban_rate: f64,
+    /// Tier de OP.GG (1 = OP ... 5 = débil) y puesto en la posición.
+    pub tier: i64,
+    pub rank: i64,
+    /// Partidas y tasa de victoria con el núcleo de objetos recomendado.
+    pub core_play: i64,
+    pub core_win_rate: f64,
+}
+
+/// Enfrentamiento: `my_win_rate` es la tasa de victoria del campeón analizado contra `champion_id`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Counter {
+    pub champion_id: i64,
+    pub my_win_rate: f64,
+    pub play: i64,
+}
+
+/// Campeón de la tier list de una posición.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetaChamp {
+    /// Nombre en inglés de OP.GG (comparar con `normalize`).
+    pub name: String,
+    pub tier: i64,
+    pub rank: i64,
+    pub win_rate: f64,
+    pub pick_rate: f64,
+    pub ban_rate: f64,
 }
 
 #[derive(Clone)]
@@ -130,11 +170,31 @@ impl OpGg {
                     "data.last_items[].{ids[]}",
                     "data.skill_masteries.builds[].{order[]}",
                     "data.summoner_spells.{ids[]}",
+                    "data.summary.average_stats.{play,win_rate,pick_rate,ban_rate,tier,rank}",
+                    "data.core_items.{play,win}",
+                    "data.strong_counters[].{champion_id,my_win_rate,play}",
+                    "data.weak_counters[].{champion_id,my_win_rate,play}",
                 ],
             }),
         )?;
         let d = &v["data"];
         let r = &d["runes"];
+        let avg = &d["summary"]["average_stats"];
+        let core_play = d["core_items"]["play"].as_i64().unwrap_or(0);
+        let stats = BuildStats {
+            play: avg["play"].as_i64().unwrap_or(0),
+            win_rate: avg["win_rate"].as_f64().unwrap_or(0.0),
+            pick_rate: avg["pick_rate"].as_f64().unwrap_or(0.0),
+            ban_rate: avg["ban_rate"].as_f64().unwrap_or(0.0),
+            tier: avg["tier"].as_i64().unwrap_or(0),
+            rank: avg["rank"].as_i64().unwrap_or(0),
+            core_play,
+            core_win_rate: if core_play > 0 {
+                d["core_items"]["win"].as_i64().unwrap_or(0) as f64 / core_play as f64
+            } else {
+                0.0
+            },
+        };
         let mut perks = ints(&r["primary_rune_ids"]);
         perks.extend(ints(&r["secondary_rune_ids"]));
         perks.extend(ints(&r["stat_mod_ids"]));
@@ -154,6 +214,9 @@ impl OpGg {
                 .as_array()
                 .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
                 .unwrap_or_default(),
+            stats,
+            strong_against: counters(&d["strong_counters"]),
+            weak_against: counters(&d["weak_counters"]),
         };
         if b.perks.len() != 9 || b.primary_style == 0 || b.sub_style == 0 {
             return Err(crate::i18n::tf("OP.GG no tiene datos suficientes para {} {} ({})", &[&champion, &position, &mode]));
@@ -163,6 +226,33 @@ impl OpGg {
 
     /// Tabla (nombre normalizado, posición, % de partidas en esa posición) para deducir
     /// la posición en partidas sin rol asignado.
+    /// Tier list de una posición (top|jungle|mid|adc|support), en el orden de OP.GG.
+    pub fn tier_list(&self, position: &str) -> Result<Vec<MetaChamp>, String> {
+        let v = self.call_tool(
+            "lol_list_lane_meta_champions",
+            json!({
+                "position": position,
+                "desired_output_fields": [format!("data.positions.{position}[].{{champion,tier,rank,win_rate,pick_rate,ban_rate,is_rip}}")],
+            }),
+        )?;
+        Ok(v["data"]["positions"][position]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["is_rip"].as_bool() != Some(true))
+            .filter_map(|e| {
+                Some(MetaChamp {
+                    name: e["champion"].as_str()?.to_string(),
+                    tier: e["tier"].as_i64().unwrap_or(0),
+                    rank: e["rank"].as_i64().unwrap_or(0),
+                    win_rate: e["win_rate"].as_f64().unwrap_or(0.0),
+                    pick_rate: e["pick_rate"].as_f64().unwrap_or(0.0),
+                    ban_rate: e["ban_rate"].as_f64().unwrap_or(0.0),
+                })
+            })
+            .collect())
+    }
+
     pub fn lane_meta(&self) -> Result<Vec<(String, String, f64)>, String> {
         let lanes = ["top", "jungle", "mid", "adc", "support"];
         let fields: Vec<String> = lanes.iter().map(|l| format!("data.positions.{l}[].{{champion,role_rate}}")).collect();
@@ -514,6 +604,24 @@ fn ints(v: &Value) -> Vec<i64> {
 }
 
 /// `[Opt([6333]), Opt([3026])]` -> `[6333, 3026]`
+/// Lista de enfrentamientos de OP.GG, con más partidas primero.
+fn counters(v: &Value) -> Vec<Counter> {
+    let mut out: Vec<Counter> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some(Counter {
+                champion_id: c["champion_id"].as_i64()?,
+                my_win_rate: c["my_win_rate"].as_f64()?,
+                play: c["play"].as_i64().unwrap_or(0),
+            })
+        })
+        .collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.play));
+    out
+}
+
 fn first_ids(v: &Value) -> Vec<i64> {
     v.as_array()
         .map(|a| a.iter().filter_map(|o| o["ids"][0].as_i64()).collect())

@@ -42,6 +42,9 @@ struct Pending {
     /// Pedida a mano ("Buscar ahora"): se instala aunque la actualización automática esté desactivada.
     #[serde(default)]
     manual: bool,
+    /// Novedades (texto de la release en GitHub).
+    #[serde(default)]
+    notes: String,
 }
 
 /// Última actualización instalada (la ventana lo muestra una vez).
@@ -49,6 +52,9 @@ struct Pending {
 pub struct Updated {
     pub from: String,
     pub to: String,
+    /// Novedades de la versión instalada (texto de la release, en Markdown sencillo).
+    #[serde(default)]
+    pub notes: String,
 }
 
 pub enum Check {
@@ -177,7 +183,8 @@ fn download_latest(manual: bool) -> Result<Check, String> {
     let tmp = data_dir().join("update.exe.part");
     std::fs::write(&tmp, &exe).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, pending_exe()).map_err(|e| e.to_string())?;
-    let p = Pending { version: version.clone(), sig, manual };
+    let notes = rel["body"].as_str().unwrap_or("").chars().take(4000).collect();
+    let p = Pending { version: version.clone(), sig, manual, notes };
     std::fs::write(pending_json(), serde_json::to_string(&p).unwrap_or_default()).map_err(|e| e.to_string())?;
     crate::log!("Actualización v{version} descargada y verificada");
     Ok(Check::Ready(version))
@@ -249,7 +256,7 @@ pub fn apply_if_ready() {
         let _ = std::fs::rename(&old, &installed);
         return;
     }
-    let u = Updated { from: CURRENT.into(), to: p.version.clone() };
+    let u = Updated { from: CURRENT.into(), to: p.version.clone(), notes: p.notes.clone() };
     let _ = std::fs::write(updated_json(), serde_json::to_string(&u).unwrap_or_default());
     crate::log!("Actualizado de v{CURRENT} a v{}: reiniciando", p.version);
     use std::os::windows::process::CommandExt;

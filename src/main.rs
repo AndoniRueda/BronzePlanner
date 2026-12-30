@@ -14,6 +14,7 @@ mod i18n;
 mod import;
 mod lcu;
 mod log;
+mod lp;
 mod opgg;
 mod overlay;
 mod pyobj;
@@ -85,6 +86,11 @@ fn main() {
             Ok(())
         }
         "stop" => autostart::stop(),
+        // Copia temporal lanzada por `uninstall`: borra la carpeta cuando el exe instalado se libere.
+        "uninstall-cleanup" => {
+            autostart::cleanup_folder();
+            Ok(())
+        }
         _ => {
             println!("{HELP}");
             Ok(())
@@ -130,6 +136,8 @@ fn daemon() {
     // También para las copias que se actualizaron solas desde versiones sin acceso directo.
     if autostart::is_installed_copy() {
         shortcut::ensure(&autostart::installed_exe());
+        autostart::register_uninstall();
+        std::thread::spawn(lp::run);
     }
     std::thread::spawn(client_loop);
     std::thread::spawn(|| overlay::run(false));

@@ -141,6 +141,11 @@ pub fn error_box(msg: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
+pub fn info_box(msg: &str) {
+    let (m, t) = (wide(msg), wide(UI_TITLE));
+    unsafe { MessageBoxW(std::ptr::null_mut(), m.as_ptr(), t.as_ptr(), MB_OK | MB_ICONINFORMATION) };
+}
+
 /// Abre la ventana (proceso aparte) o la trae al frente si ya está abierta.
 pub fn open_ui() {
     if ui_running() {

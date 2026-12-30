@@ -28,6 +28,8 @@ pub struct Config {
     pub cs_refresh_days: u32,
     /// Buscar e instalar versiones nuevas (firmadas por el autor) desde GitHub.
     pub auto_update: bool,
+    /// Aceptar sola la partida encontrada (desactivado por defecto).
+    pub auto_accept: bool,
     /// Idioma de la interfaz: "auto" (el de Windows) o un código de `i18n::Lang` ("en", "fr"...).
     pub language: String,
     /// Última región conocida (EUW, NA...), para buscar perfiles con el cliente cerrado.
@@ -52,6 +54,7 @@ impl Default for Config {
             cs_target: "auto".into(),
             cs_refresh_days: 7,
             auto_update: true,
+            auto_accept: false,
             language: "auto".into(),
             region: "EUW".into(),
             own_riot_id: String::new(),
