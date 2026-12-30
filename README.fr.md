@@ -26,13 +26,19 @@ Quand tu verrouilles ton champion, Bronze Planner importe dans le client la buil
 
 | | |
 |---|---|
-| **Runes** | Crée la page `BP <champion> <poste>`. Il ne remplace que ses propres pages et ne touche jamais aux tiennes. |
+| **Runes** | Crée la page `BP <champion> <poste>` et ne remplace que ses propres pages. S'il ne te reste aucun emplacement libre, il remplace la page que tu as sélectionnée (comme U.GG ou Porofessor). |
 | **Objets** | Ajoute un set dans la boutique avec les objets de départ, le cœur de build et des options pour les 4e, 5e et 6e objets. |
 | **Sorts d'invocateur** | Met ceux d'OP.GG, avec Saut éclair (Flash) sur la touche de ton choix (D ou F). |
 | **Compétences** | Une lueur bronze pulsante sur la flèche d'amélioration de la compétence à monter selon la build. Elle s'adapte automatiquement à la taille de l'interface. |
 | **Écart d'or** | Sous le KDA de chaque joueur quand tu appuies sur TAB, face à l'adversaire de la même ligne du tableau des scores (+ en bleu, − en rouge). Il suit le tableau si tu le déplaces ou si tu réorganises les lignes. **En classée, il est désactivé par défaut** ([pourquoi](#règles-de-riot)). |
 | **CS par minute** | Toujours visible : ton CS/min face à la moyenne d'un rang (par défaut, deux rangs au-dessus du tien). |
 | **Profils** | Les 10 joueurs de la partie, ton profil et une recherche avec rang, champions les plus joués et historique. |
+| **Sélection des champions** | À côté du build : sa fiabilité (winrate, parties, tier d'OP.GG), les confrontations favorables et défavorables (en mettant en évidence les champions déjà choisis par l'adversaire) et ta maîtrise et ton winrate avec ce champion. Avant de choisir, la tier list de ton poste avec des suggestions de bans. |
+| **Partie** | Sur l'écran de chargement, des étiquettes « Main » et « Série » et un point de couleur pour ceux qui jouent ensemble (premades). À la fin, un résumé de ta partie : KDA, CS/min par rapport à ton rang, dégâts, vision et LP gagnés ou perdus. |
+| **Historique des LP** | Note les LP de chaque partie classée et le bilan de la journée, dans l'onglet Profil. |
+| **Plus d'overlays** | CS cible au prochain palier (10, 15, 20… min), écart d'or total de l'équipe avec TAB (mêmes règles que celui de chaque joueur) et **Ctrl+Maj+O** pour tous les masquer. |
+| **Zone de notification** | Réimporter le build ou rechercher des mises à jour depuis le menu de l'icône. Si un import échoue, il t'en indique la raison. En option, il accepte uniquement la partie trouvée (désactivé par défaut). |
+| **Clavier** | **Ctrl+1…5** change d'onglet, **Ctrl+F** recherche un invocateur et **Ctrl + / Ctrl − / Ctrl+0** règlent le zoom de la fenêtre. |
 | **Langues** | La fenêtre, l'icône de la barre des tâches et le set d'objets sont en espagnol, anglais, portugais, français, allemand, italien, russe, chinois simplifié et coréen. Par défaut, il utilise la langue de Windows ; on la change dans **Paramètres → Langue**. |
 
 Il détecte la file (classée, normale, ARAM, URF ou Nexus Blitz) et le poste attribué. En draft à l'aveugle, il utilise le poste le plus joué du champion.
@@ -105,6 +111,7 @@ Ce sont des mesures faites sur une seule machine, à titre indicatif. U.GG offre
 
 - **Mettre à jour :** c'est automatique depuis la v0.1.3 ([comment ça marche](#mises-à-jour-automatiques)). Si tu viens d'une version antérieure, double-clique une dernière fois sur le nouvel `.exe` : il remplace l'ancien et conserve tes réglages.
 - **Ouvrir la fenêtre :** clic sur l'icône de la zone de notification.
+- **Désinstaller :** depuis **Paramètres de Windows → Applications → Applications installées**, ou avec le bouton **Désinstaller** dans **Paramètres**. Cela supprime aussi la configuration et l'historique.
 
 Depuis un terminal, il existe aussi des commandes :
 
@@ -112,7 +119,7 @@ Depuis un terminal, il existe aussi des commandes :
 |---|---|
 | `bronzeplanner.exe` | Identique au double-clic. |
 | `bronzeplanner.exe install` | Installe (ou met à jour), active le lancement avec Windows et démarre, sans ouvrir la fenêtre. |
-| `bronzeplanner.exe uninstall` | Le retire du démarrage et l'arrête. |
+| `bronzeplanner.exe uninstall` | Le désinstalle complètement : l'arrête, le retire du démarrage de Windows, du menu Démarrer et de « Applications installées », et supprime son dossier. |
 | `bronzeplanner.exe stop` | Arrête l'instance en cours d'exécution. |
 | `bronzeplanner.exe ui` | Ouvre la fenêtre. |
 | `bronzeplanner.exe console` | S'exécute depuis le dossier actuel en affichant le log (débogage, sans installation). |
@@ -158,17 +165,19 @@ Bronze Planner se met à jour tout seul, sans que tu aies rien à faire :
 2. S'il existe une version plus récente, il télécharge le `.exe` et sa signature (`bronzeplanner.exe.sig`).
 3. **Il ne l'installe que si la signature est celle de l'auteur.** Chaque version est signée avec une clé Ed25519 qui n'est pas sur GitHub, et le programme embarque la clé publique pour la vérifier. La signature couvre le contenu du `.exe` et son numéro de version. Ainsi, même si quelqu'un accédait au compte GitHub, il ne pourrait ni glisser un exécutable modifié, ni faire passer une ancienne version pour une nouvelle.
 4. Il l'installe quand LoL est fermé ou dans le menu principal et que la fenêtre de Bronze Planner est fermée, **jamais pendant la sélection des champions ni en partie**. Cela prend moins d'une seconde et conserve tes réglages.
-5. En ouvrant la fenêtre, tu verras « Mis à jour vers la v… ».
+5. En ouvrant la fenêtre, tu verras « Mis à jour vers la v… », avec les nouveautés de la version.
 
-On peut le désactiver dans **Paramètres → Mises à jour**, où se trouve aussi un bouton **Rechercher maintenant**.
+On peut le désactiver dans **Paramètres → Mises à jour**, où se trouve aussi un bouton **Rechercher maintenant** (également dans le menu de l'icône de la zone de notification). Ce que tu recherches manuellement est installé même si la mise à jour automatique est désactivée.
 
 ## Règles de Riot
 
 Riot n'autorise pas les outils qui donnent des informations sur la partie que le joueur n'aurait pas par lui-même, surtout en classée. Bronze Planner n'utilise que l'API locale officielle et ce qui est déjà visible à l'écran :
 - **Les builds, les compétences et le CS/min** sont des données publiques ou les tiennes, comme celles de n'importe quel site de builds.
 - **L'écart d'or** est calculé uniquement avec les objets que le jeu affiche pendant que tu vois chaque adversaire, et il retient les derniers vus, comme le fait le tableau des scores.
+- **Il ne fait pas** ce que Riot interdit : chronomètres de sorts, d'ultimes ou de jungle, estimations de MMR, ni affichage de données de joueurs que Riot masque. En sélection des champions en classée, les noms sont masqués ; les étiquettes et les premades n'apparaissent donc que sur l'écran de chargement, quand le jeu les affiche déjà.
+- **Accepter la partie** répond uniquement à l'invite du client et est désactivé par défaut.
 
-Malgré cela, Riot ne l'a pas expressément approuvé, donc **il n'est pas affiché en classée**. Il le sait grâce à la file indiquée par le client, et s'il ne peut pas la connaître, il ne l'affiche pas non plus. Si tu veux le voir là aussi, active-le dans **Paramètres → En partie → Aussi en classée**, sous ta responsabilité. En normale, ARAM et les autres files, il fonctionne toujours.
+Malgré cela, Riot n'a pas expressément approuvé l'écart d'or (ni celui de l'équipe), donc **il n'est pas affiché en classée**. Il le sait grâce à la file indiquée par le client, et s'il ne peut pas la connaître, il ne l'affiche pas non plus. Si tu veux le voir là aussi, active-le dans **Paramètres → En partie → Aussi en classée**, sous ta responsabilité. En normale, ARAM et les autres files, il fonctionne toujours.
 
 ## Confidentialité et sécurité
 
@@ -182,6 +191,7 @@ Il se connecte uniquement à ces services, toujours en HTTPS :
 | `amitilted.com` | Table de CS par rang | Tous les 7 jours (réglable ; 0 = jamais) |
 | `api.github.com` et `github.com` | Rechercher et télécharger les nouvelles versions de Bronze Planner | Au démarrage et une fois par jour (désactivable) |
 
+- L'historique des LP (`lp.json`) et la configuration sont stockés uniquement sur ton ordinateur.
 - Pas de télémétrie, de comptes ni de clés d'API. Il ne stocke aucun mot de passe : celui de la LCU est généré par le client à chaque session, lu depuis le `lockfile` et utilisé uniquement vers `127.0.0.1`.
 - Le certificat autosigné du client n'est accepté que pour `127.0.0.1`. Les connexions externes valident TLS normalement, et les connexions locales ne suivent pas les redirections.
 - Avant la publication, un audit de sécurité du code a été réalisé, et la CI exécute `cargo audit` et `clippy -D warnings` à chaque modification.

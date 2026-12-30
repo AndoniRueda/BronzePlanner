@@ -26,13 +26,19 @@ Sobald du deinen Champion lockst, importiert Bronze Planner den meistgespielten 
 
 | | |
 |---|---|
-| **Runen** | Erstellt die Seite `BP <Champion> <Position>`. Ersetzt nur die eigenen Seiten und fasst deine nie an. |
+| **Runen** | Erstellt die Seite `BP <Champion> <Position>` und ersetzt nur die eigenen Seiten. Wenn kein freier Platz mehr übrig ist, ersetzt es die Seite, die du gerade ausgewählt hast (wie U.GG oder Porofessor). |
 | **Gegenstände** | Fügt im Shop ein Set mit Startgegenständen, Kern-Build und Optionen für den 4., 5. und 6. Gegenstand hinzu. |
 | **Beschwörerzauber** | Setzt die von OP.GG, mit Flash auf der Taste deiner Wahl (D oder F). |
 | **Fähigkeiten** | Ein pulsierendes Bronze-Leuchten auf dem Aufstufungs-Pfeil der Fähigkeit, die laut Build als Nächstes dran ist. Passt sich automatisch der HUD-Größe an. |
 | **Golddifferenz** | Unter dem KDA jedes Spielers, wenn du TAB drückst, im Vergleich zum Gegner in derselben Zeile des Scoreboards (+ in Blau, − in Rot). Folgt dem Scoreboard, wenn du es verschiebst oder die Zeilen umsortierst. **In Ranglisten-Spielen ist sie standardmäßig deaktiviert** ([warum](#riot-regeln)). |
 | **CS pro Minute** | Immer sichtbar: dein CS/Min im Vergleich zum Durchschnitt eines Rangs (standardmäßig zwei Ränge über deinem). |
 | **Profile** | Die 10 Spieler der Partie, dein Profil und eine Suche mit Rang, meistgespielten Champions und Verlauf. |
+| **Championauswahl** | Neben dem Build: seine Verlässlichkeit (Winrate, Spiele, OP.GG-Tier), die vorteilhaften und nachteiligen Duelle (mit Hervorhebung der Champions, die der Gegner schon gewählt hat) sowie deine Meisterschaft und Winrate mit diesem Champion. Vor der Wahl die Tier-Liste deiner Position mit Ban-Vorschlägen. |
+| **Spiel** | Auf dem Ladebildschirm die Labels „Main“ und „Serie“ und ein farbiger Punkt für Spieler, die zusammen spielen (Premades). Am Ende eine Zusammenfassung deiner Partie: KDA, CS/min im Vergleich zu deinem Rang, Schaden, Sicht und gewonnene oder verlorene LP. |
+| **LP-Verlauf** | Hält die LP jeder Ranglisten-Partie und die Tagesbilanz fest, im Tab Profil. |
+| **Weitere Overlays** | Ziel-CS beim nächsten Meilenstein (10, 15, 20… Min.), gesamte Golddifferenz des Teams mit TAB (gleiche Regeln wie bei der jedes Spielers) und **Strg+Umschalt+O**, um sie alle auszublenden. |
+| **Infobereich** | Build neu importieren oder nach Updates suchen über das Menü des Symbols. Schlägt ein Import fehl, nennt es dir den Grund. Optional nimmt es nur die gefundene Partie an (standardmäßig deaktiviert). |
+| **Tastatur** | **Strg+1…5** wechselt den Tab, **Strg+F** sucht einen Beschwörer und **Strg + / Strg − / Strg+0** passen den Zoom des Fensters an. |
 | **Sprachen** | Fenster, Taskleistensymbol und Gegenstands-Set sind auf Spanisch, Englisch, Portugiesisch, Französisch, Deutsch, Italienisch, Russisch, vereinfachtem Chinesisch und Koreanisch verfügbar. Standardmäßig wird die Windows-Sprache verwendet; geändert wird sie unter **Einstellungen → Sprache**. |
 
 Erkennt die Warteschlange (Ranked, Normal, ARAM, URF oder Nexus Blitz) und die zugewiesene Position. In Blind-Pick-Partien verwendet es die meistgespielte Position des Champions.
@@ -105,6 +111,7 @@ Das sind Messwerte von nur einem Rechner und dienen als Anhaltspunkt. U.GG biete
 
 - **Aktualisieren:** geschieht seit v0.1.3 automatisch ([so funktioniert es](#automatische-updates)). Wenn du von einer älteren Version kommst, doppelklicke ein letztes Mal auf die neue `.exe`: Sie ersetzt die alte und behält deine Einstellungen.
 - **Fenster öffnen:** Klick auf das Symbol im Infobereich.
+- **Deinstallieren:** über **Windows-Einstellungen → Apps → Installierte Apps** oder mit dem Button **Deinstallieren** unter **Einstellungen**. Dabei werden auch die Konfiguration und der Verlauf gelöscht.
 
 Über ein Terminal gibt es außerdem Befehle:
 
@@ -112,7 +119,7 @@ Das sind Messwerte von nur einem Rechner und dienen als Anhaltspunkt. U.GG biete
 |---|---|
 | `bronzeplanner.exe` | Dasselbe wie der Doppelklick. |
 | `bronzeplanner.exe install` | Installiert (oder aktualisiert), aktiviert den Start mit Windows und startet, ohne das Fenster zu öffnen. |
-| `bronzeplanner.exe uninstall` | Entfernt es aus dem Autostart und beendet es. |
+| `bronzeplanner.exe uninstall` | Deinstalliert es vollständig: beendet es, entfernt es aus dem Windows-Autostart, dem Startmenü und aus „Installierte Apps“ und löscht seinen Ordner. |
 | `bronzeplanner.exe stop` | Beendet die laufende Instanz. |
 | `bronzeplanner.exe ui` | Öffnet das Fenster. |
 | `bronzeplanner.exe console` | Läuft aus dem aktuellen Ordner und zeigt das Log an (Debugging, ohne Installation). |
@@ -158,17 +165,19 @@ Bronze Planner aktualisiert sich selbst, ohne dass du etwas tun musst:
 2. Gibt es eine neuere Version, lädt es die `.exe` und ihre Signatur (`bronzeplanner.exe.sig`) herunter.
 3. **Es installiert sie nur, wenn die Signatur vom Autor stammt.** Jede Version wird mit einem Ed25519-Schlüssel signiert, der nicht auf GitHub liegt, und das Programm trägt den öffentlichen Schlüssel zur Prüfung in sich. Die Signatur deckt den Inhalt der `.exe` und ihre Versionsnummer ab. So könnte selbst jemand, der in das GitHub-Konto eindringt, weder eine manipulierte Programmdatei einschleusen noch eine alte Version als neue ausgeben.
 4. Es installiert sie, wenn LoL geschlossen oder im Hauptmenü ist und das Fenster von Bronze Planner geschlossen ist, **nie in der Championauswahl und nie im Spiel**. Es dauert weniger als eine Sekunde und behält deine Einstellungen.
-5. Beim Öffnen des Fensters siehst du „Auf v… aktualisiert“.
+5. Beim Öffnen des Fensters siehst du „Auf v… aktualisiert“, mit den Neuerungen der Version.
 
-Es lässt sich unter **Einstellungen → Updates** deaktivieren, wo es auch einen Button **Jetzt suchen** gibt.
+Es lässt sich unter **Einstellungen → Updates** deaktivieren, wo es auch einen Button **Jetzt suchen** gibt (ebenso im Menü des Symbols im Infobereich). Was du manuell suchst, wird auch installiert, wenn das automatische Update deaktiviert ist.
 
 ## Riot-Regeln
 
 Riot erlaubt keine Tools, die Spielinformationen liefern, die der Spieler von sich aus nicht hätte, vor allem in Ranglisten-Spielen. Bronze Planner nutzt nur die offizielle lokale API und das, was ohnehin auf dem Bildschirm zu sehen ist:
 - **Builds, Fähigkeiten und CS/Min** sind öffentliche oder deine eigenen Daten, wie bei jeder Build-Website.
 - **Die Golddifferenz** wird nur aus den Gegenständen berechnet, die das Spiel anzeigt, während du den jeweiligen Gegner siehst, und merkt sich die zuletzt gesehenen, genau wie das Scoreboard.
+- **Es macht nicht**, was Riot verbietet: Timer für Zauber, Ultimates oder Dschungel, MMR-Schätzungen oder das Anzeigen von Daten von Spielern, die Riot verbirgt. In der Championauswahl von Ranglisten-Spielen sind die Namen verborgen, deshalb erscheinen die Labels und Premades nur auf dem Ladebildschirm, wenn das Spiel sie bereits anzeigt.
+- **Das Annehmen der Partie** beantwortet nur die Meldung des Clients und ist standardmäßig deaktiviert.
 
-Trotzdem hat Riot sie nicht ausdrücklich genehmigt, daher **wird sie in Ranglisten-Spielen nicht angezeigt**. Das erkennt es an der vom Client gemeldeten Warteschlange, und wenn es diese nicht ermitteln kann, zeigt es sie ebenfalls nicht an. Wenn du sie auch dort sehen willst, aktiviere sie unter **Einstellungen → Im Spiel → Auch in Ranglistenspielen**, auf eigene Verantwortung. In Normal, ARAM und den übrigen Warteschlangen funktioniert sie immer.
+Trotzdem hat Riot die Golddifferenz (auch die des Teams) nicht ausdrücklich genehmigt, daher **wird sie in Ranglisten-Spielen nicht angezeigt**. Das erkennt es an der vom Client gemeldeten Warteschlange, und wenn es diese nicht ermitteln kann, zeigt es sie ebenfalls nicht an. Wenn du sie auch dort sehen willst, aktiviere sie unter **Einstellungen → Im Spiel → Auch in Ranglistenspielen**, auf eigene Verantwortung. In Normal, ARAM und den übrigen Warteschlangen funktioniert sie immer.
 
 ## Datenschutz und Sicherheit
 
@@ -182,6 +191,7 @@ Es verbindet sich nur mit diesen Diensten, immer über HTTPS:
 | `amitilted.com` | CS-Tabelle nach Rang | Alle 7 Tage (einstellbar; 0 = nie) |
 | `api.github.com` und `github.com` | Neue Versionen von Bronze Planner suchen und herunterladen | Beim Start und einmal täglich (deaktivierbar) |
 
+- Der LP-Verlauf (`lp.json`) und die Konfiguration werden nur auf deinem Rechner gespeichert.
 - Keine Telemetrie, keine Konten, keine API-Schlüssel. Es speichert keine Passwörter: Das der LCU erzeugt der Client in jeder Sitzung neu, es wird aus der `lockfile` gelesen und nur gegenüber `127.0.0.1` verwendet.
 - Das selbstsignierte Zertifikat des Clients wird nur für `127.0.0.1` akzeptiert. Externe Verbindungen validieren TLS ganz normal, und lokale folgen keinen Weiterleitungen.
 - Vor der Veröffentlichung wurde ein Sicherheitsaudit des Codes durchgeführt, und die CI führt bei jeder Änderung `cargo audit` und `clippy -D warnings` aus.

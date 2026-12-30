@@ -26,13 +26,19 @@ When you lock in your champion, Bronze Planner imports the most played OP.GG bui
 
 | | |
 |---|---|
-| **Runes** | Creates the page `BP <champion> <position>`. It only replaces its own pages and never touches yours. |
+| **Runes** | Creates the page `BP <champion> <position>` and only replaces its own pages. If you have no free slot left, it replaces the page you have selected (like U.GG or Porofessor). |
 | **Items** | Adds an item set in the shop with starting items, core items and options for the 4th, 5th and 6th item. |
 | **Summoner spells** | Sets the OP.GG ones, with Flash on the key you choose (D or F). |
 | **Abilities** | A pulsing bronze glow on the level-up arrow of the ability you should max next according to the build. It adjusts itself to the HUD size. |
 | **Gold difference** | Under each player's KDA when you press TAB, against the opponent in the same scoreboard row (+ in blue, − in red). It follows the scoreboard if you drag it or the rows get reordered. **It is disabled by default in ranked** ([why](#riot-rules)). |
 | **CS per minute** | Always visible: your CS/min against the average of a rank (by default, two above yours). |
 | **Profiles** | The 10 players in the game, your profile and a search box with rank, most played champions and match history. |
+| **Champion select** | Next to the build: its reliability (winrate, games, OP.GG tier), the matchups for and against (highlighting the champions the opponent has already picked) and your mastery and winrate with that champion. Before picking, the tier list for your position with ban suggestions. |
+| **Match** | On the loading screen, "Main" and "Streak" tags and a colored dot for players who queue together (premades). When it ends, a summary of your game: KDA, CS/min against your rank, damage, vision and LP won or lost. |
+| **LP history** | Records the LP of each ranked game and the day's balance, in the Profile tab. |
+| **More overlays** | Target CS at the next milestone (10, 15, 20… min), total team gold difference with TAB (same rules as each player's) and **Ctrl+Shift+O** to hide them all. |
+| **Tray** | Reimport the build or check for updates from the icon menu. If an import fails, it tells you why. Optionally, it accepts only the match found (disabled by default). |
+| **Keyboard** | **Ctrl+1…5** switches tabs, **Ctrl+F** searches for a summoner and **Ctrl + / Ctrl − / Ctrl+0** adjust the window zoom. |
 | **Languages** | The window, the tray icon and the item set are available in Spanish, English, Portuguese, French, German, Italian, Russian, Simplified Chinese and Korean. By default it uses the Windows language; change it in **Settings → Language**. |
 
 It detects the queue (ranked, normal, ARAM, URF or Nexus Blitz) and your assigned position. In blind pick games it uses the champion's most played position.
@@ -105,6 +111,7 @@ These are measurements from a single machine and are only indicative. U.GG offer
 
 - **Updating:** it is automatic since v0.1.3 ([how it works](#automatic-updates)). If you are coming from an earlier version, double-click the new `.exe` one last time: it replaces the old one and keeps your settings.
 - **Opening the window:** click the tray icon.
+- **Uninstalling:** from **Windows Settings → Apps → Installed apps**, or with the **Uninstall** button in **Settings**. It also deletes the configuration and the history.
 
 There are also commands from a terminal:
 
@@ -112,7 +119,7 @@ There are also commands from a terminal:
 |---|---|
 | `bronzeplanner.exe` | Same as double-clicking. |
 | `bronzeplanner.exe install` | Installs (or updates), enables startup with Windows and launches, without opening the window. |
-| `bronzeplanner.exe uninstall` | Removes it from startup and stops it. |
+| `bronzeplanner.exe uninstall` | Uninstalls it completely: stops it, removes it from Windows startup, the Start menu and "Installed apps", and deletes its folder. |
 | `bronzeplanner.exe stop` | Stops the running instance. |
 | `bronzeplanner.exe ui` | Opens the window. |
 | `bronzeplanner.exe console` | Runs from the current folder showing the log (debugging, no install). |
@@ -158,17 +165,19 @@ Bronze Planner updates itself, without you having to do anything:
 2. If there is a newer version, it downloads the `.exe` and its signature (`bronzeplanner.exe.sig`).
 3. **It only installs it if the signature is the author's.** Each version is signed with an Ed25519 key that is not on GitHub, and the program carries the public key inside to verify it. The signature covers the contents of the `.exe` and its version number. That way, even if someone broke into the GitHub account, they could not sneak in a modified executable or pass an old version off as a new one.
 4. It installs it with LoL closed or in the main menu and with the Bronze Planner window closed, **never in champ select or in game**. It takes less than a second and keeps your settings.
-5. When you open the window you will see "Updated to v…".
+5. When you open the window you will see "Updated to v…", with the release notes.
 
-It can be disabled in **Settings → Updates**, where there is also a **Search now** button.
+It can be disabled in **Settings → Updates**, where there is also a **Search now** button (also in the tray icon menu). What you search for manually is installed even if automatic updating is disabled.
 
 ## Riot rules
 
 Riot does not allow tools that give information about the match that the player would not have on their own, especially in ranked. Bronze Planner only uses the official local API and what is already visible on screen:
 - **Builds, abilities and CS/min** are public data or your own, like those of any build website.
 - **The gold difference** is calculated only from the items the game shows while you see each opponent, and it remembers the last ones seen just like the scoreboard does.
+- **It does not do** what Riot forbids: spell, ultimate or jungle timers, MMR estimates, or showing data of players that Riot hides. In ranked champ select names are hidden, so the tags and premades only appear on the loading screen, when the game already shows them.
+- **Accepting the match** only answers the client's prompt and is disabled by default.
 
-Even so, Riot has not expressly approved it, so **it is not shown in ranked**. It knows this from the queue reported by the client, and if it cannot tell, it does not show it either. If you want to see it there too, enable it in **Settings → In game → Also in ranked**, at your own risk. In normals, ARAM and other queues it always works.
+Even so, Riot has not expressly approved the gold difference (nor the team's), so **it is not shown in ranked**. It knows this from the queue reported by the client, and if it cannot tell, it does not show it either. If you want to see it there too, enable it in **Settings → In game → Also in ranked**, at your own risk. In normals, ARAM and other queues it always works.
 
 ## Privacy and security
 
@@ -182,6 +191,7 @@ It only connects to these services, always over HTTPS:
 | `amitilted.com` | CS table by rank | Every 7 days (adjustable; 0 = never) |
 | `api.github.com` and `github.com` | Find and download new versions of Bronze Planner | On startup and once a day (can be disabled) |
 
+- The LP history (`lp.json`) and the configuration are stored only on your computer.
 - No telemetry, accounts or API keys. It does not store passwords: the LCU one is generated by the client each session, read from the `lockfile` and only used against `127.0.0.1`.
 - The client's self-signed certificate is only accepted for `127.0.0.1`. External connections validate TLS normally, and local ones do not follow redirects.
 - A security audit of the code was done before publishing it, and CI runs `cargo audit` and `clippy -D warnings` on every change.

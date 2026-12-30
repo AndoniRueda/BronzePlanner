@@ -26,13 +26,19 @@ Quando blocchi il campione, Bronze Planner importa nel client la build più gioc
 
 | | |
 |---|---|
-| **Rune** | Crea la pagina `BP <campione> <posizione>`. Sostituisce solo le proprie pagine e non tocca mai le tue. |
+| **Rune** | Crea la pagina `BP <campione> <posizione>` e sostituisce solo le proprie pagine. Se non ti resta nessuno slot libero, sostituisce la pagina che hai selezionato (come U.GG o Porofessor). |
 | **Oggetti** | Aggiunge un set nel negozio con oggetti iniziali, core e opzioni per il 4º, 5º e 6º oggetto. |
 | **Incantesimi** | Imposta quelli di OP.GG, con Flash sul tasto che scegli (D o F). |
 | **Abilità** | Un bagliore bronzeo pulsante sulla freccia di potenziamento dell'abilità da salire secondo la build. Si adatta da solo alle dimensioni dell'HUD. |
 | **Differenza d'oro** | Sotto il KDA di ogni giocatore premendo TAB, rispetto all'avversario della stessa riga del tabellone (+ in blu, − in rosso). Segue il tabellone se lo trascini o riordini le righe. **Nelle classificate è disattivata per impostazione predefinita** ([perché](#norme-di-riot)). |
 | **CS al minuto** | Sempre visibile: i tuoi CS/min a confronto con la media di un rango (per impostazione predefinita, due sopra il tuo). |
 | **Profili** | I 10 giocatori della partita, il tuo profilo e una barra di ricerca con rango, campioni più giocati e storico. |
+| **Selezione del campione** | Accanto alla build: la sua affidabilità (winrate, partite, tier di OP.GG), gli scontri favorevoli e sfavorevoli (evidenziando i campioni già scelti dall'avversario) e la tua maestria e il tuo winrate con quel campione. Prima di scegliere, la tier list della tua posizione con suggerimenti di ban. |
+| **Partita** | Nella schermata di caricamento, etichette «Main» e «Serie» e un punto colorato per chi gioca insieme (premade). Alla fine, un riepilogo della tua partita: KDA, CS/min rispetto al tuo rango, danni, visione e PL guadagnati o persi. |
+| **Cronologia PL** | Registra i PL di ogni partita classificata e il bilancio della giornata, nella scheda Profilo. |
+| **Altri overlay** | CS obiettivo al prossimo traguardo (10, 15, 20… min), differenza d'oro totale della squadra con TAB (stesse regole di quella di ogni giocatore) e **Ctrl+Maiusc+O** per nasconderli tutti. |
+| **Barra delle applicazioni** | Reimportare la build o cercare aggiornamenti dal menu dell'icona. Se un'importazione fallisce, ti avvisa con il motivo. Facoltativamente, accetta solo la partita trovata (disattivato per impostazione predefinita). |
+| **Tastiera** | **Ctrl+1…5** cambia scheda, **Ctrl+F** cerca un evocatore e **Ctrl + / Ctrl − / Ctrl+0** regolano lo zoom della finestra. |
 | **Lingue** | La finestra, l'icona nella barra e il set di oggetti sono in spagnolo, inglese, portoghese, francese, tedesco, italiano, russo, cinese semplificato e coreano. Per impostazione predefinita usa la lingua di Windows; si cambia in **Impostazioni → Lingua**. |
 
 Rileva la coda (classificata, normale, ARAM, URF o Nexus Blitz) e la posizione assegnata. Nelle partite alla cieca usa la posizione più giocata del campione.
@@ -105,6 +111,7 @@ Sono misure di una sola macchina e indicative. U.GG offre più funzioni (overlay
 
 - **Aggiornare:** è automatico dalla v0.1.3 ([come funziona](#aggiornamenti-automatici)). Se arrivi da una versione precedente, fai doppio clic sul nuovo `.exe` un'ultima volta: sostituisce il precedente e mantiene le tue impostazioni.
 - **Aprire la finestra:** clic sull'icona nella barra delle applicazioni.
+- **Disinstallare:** da **Impostazioni di Windows → App → App installate**, oppure con il pulsante **Disinstalla** in **Impostazioni**. Elimina anche la configurazione e lo storico.
 
 Da un terminale ci sono anche dei comandi:
 
@@ -112,7 +119,7 @@ Da un terminale ci sono anche dei comandi:
 |---|---|
 | `bronzeplanner.exe` | Come il doppio clic. |
 | `bronzeplanner.exe install` | Installa (o aggiorna), attiva l'avvio con Windows e avvia, senza aprire la finestra. |
-| `bronzeplanner.exe uninstall` | Lo rimuove dall'avvio e lo ferma. |
+| `bronzeplanner.exe uninstall` | Lo disinstalla del tutto: lo ferma, lo rimuove dall'avvio di Windows, dal menu Start e da «App installate», ed elimina la sua cartella. |
 | `bronzeplanner.exe stop` | Ferma l'istanza in esecuzione. |
 | `bronzeplanner.exe ui` | Apre la finestra. |
 | `bronzeplanner.exe console` | Esegue dalla cartella corrente mostrando il log (debug, senza installare). |
@@ -158,17 +165,19 @@ Bronze Planner si aggiorna da solo, senza che tu debba fare nulla:
 2. Se c'è una versione più recente, scarica l'`.exe` e la sua firma (`bronzeplanner.exe.sig`).
 3. **La installa solo se la firma è dell'autore.** Ogni versione viene firmata con una chiave Ed25519 che non si trova su GitHub, e il programma contiene al suo interno la chiave pubblica per verificarla. La firma copre il contenuto dell'`.exe` e il suo numero di versione. Così, anche se qualcuno entrasse nell'account GitHub, non potrebbe far passare un eseguibile modificato né spacciare una versione vecchia per nuova.
 4. La installa con LoL chiuso o nel menu principale e con la finestra di Bronze Planner chiusa, **mai nella selezione dei campioni né in partita**. Richiede meno di un secondo e mantiene le tue impostazioni.
-5. Quando apri la finestra vedrai «Aggiornato alla v…».
+5. Quando apri la finestra vedrai «Aggiornato alla v…», con le novità della versione.
 
-Si può disattivare in **Impostazioni → Aggiornamenti**, dove c'è anche un pulsante **Cerca ora**.
+Si può disattivare in **Impostazioni → Aggiornamenti**, dove c'è anche un pulsante **Cerca ora** (anche nel menu dell'icona nella barra delle applicazioni). Ciò che cerchi manualmente viene installato anche se l'aggiornamento automatico è disattivato.
 
 ## Norme di Riot
 
 Riot non permette strumenti che forniscano informazioni sulla partita che il giocatore non avrebbe da solo, soprattutto nelle classificate. Bronze Planner usa solo l'API locale ufficiale e ciò che si vede già sullo schermo:
 - **Build, abilità e CS/min** sono dati pubblici o tuoi, come quelli di qualsiasi sito di build.
 - **La differenza d'oro** si calcola solo con gli oggetti che il gioco mostra mentre vedi ciascun avversario, e ricorda gli ultimi visti proprio come fa il tabellone.
+- **Non fa** ciò che Riot vieta: timer di incantesimi, ultimate o giungla, stime dell'MMR, né mostrare dati di giocatori che Riot nasconde. Nella selezione del campione delle classificate i nomi sono nascosti, quindi le etichette e i premade compaiono solo nella schermata di caricamento, quando il gioco già li mostra.
+- **Accettare la partita** risponde solo all'avviso del client ed è disattivato per impostazione predefinita.
 
-Ciononostante, Riot non l'ha approvata espressamente, quindi **nelle classificate non viene mostrata**. Lo capisce dalla coda indicata dal client, e se non riesce a saperlo non la mostra comunque. Se vuoi vederla anche lì, attivala in **Impostazioni → In partita → Anche nelle classificate**, a tuo rischio. Nelle normali, ARAM e altre code funziona sempre.
+Ciononostante, Riot non ha approvato espressamente la differenza d'oro (nemmeno quella di squadra), quindi **nelle classificate non viene mostrata**. Lo capisce dalla coda indicata dal client, e se non riesce a saperlo non la mostra comunque. Se vuoi vederla anche lì, attivala in **Impostazioni → In partita → Anche nelle classificate**, a tuo rischio. Nelle normali, ARAM e altre code funziona sempre.
 
 ## Privacy e sicurezza
 
@@ -182,6 +191,7 @@ Si connette solo a questi servizi, sempre tramite HTTPS:
 | `amitilted.com` | Tabella dei CS per rango | Ogni 7 giorni (regolabile; 0 = mai) |
 | `api.github.com` e `github.com` | Cercare e scaricare nuove versioni di Bronze Planner | All'avvio e una volta al giorno (disattivabile) |
 
+- La cronologia PL (`lp.json`) e la configurazione sono salvate solo sul tuo computer.
 - Nessuna telemetria, account o chiave API. Non salva password: quella della LCU la genera il client a ogni sessione, viene letta dal `lockfile` e usata solo verso `127.0.0.1`.
 - Il certificato autofirmato del client viene accettato solo per `127.0.0.1`. Le connessioni esterne convalidano TLS normalmente, e quelle locali non seguono i reindirizzamenti.
 - Prima della pubblicazione è stato fatto un audit di sicurezza del codice, e la CI esegue `cargo audit` e `clippy -D warnings` a ogni modifica.
