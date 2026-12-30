@@ -838,6 +838,12 @@ impl Worker {
                     &self.ctx,
                     move || opgg.tier_list(&p),
                     move |s, r| {
+                        // Sin los datos de campeones no se pueden poner iconos: no guardar el
+                        // resultado (se vuelve a pedir en unos segundos, cuando ya estén).
+                        if s.data.is_none() {
+                            s.meta.remove(&pos);
+                            return;
+                        }
                         let r = match r {
                             Load::Ok(list) => {
                                 let lookup = s
