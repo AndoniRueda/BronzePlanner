@@ -63,11 +63,14 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32, hint: &str) {
 }
 
 /// Fiabilidad de los datos de OP.GG bajo la cabecera del campeón.
-pub(super) fn reliability(ui: &mut egui::Ui, st: &BuildStats) {
+/// `tier`: filtro de rango de los datos (`Config::build_tier`).
+pub(super) fn reliability(ui: &mut egui::Ui, st: &BuildStats, tier: &str) {
     if st.play == 0 {
         return;
     }
     ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(tf("Datos: {}", &[&logic::build_tier_name(tier)])).size(12.0).color(DIM))
+            .on_hover_text(t("Rangos de los que salen las builds de OP.GG. Se cambia en Ajustes → Importación automática."));
         ui.spacing_mut().item_spacing.x = 8.0;
         if st.tier > 0 {
             tier_badge(ui, st.tier);
@@ -127,7 +130,9 @@ impl App {
 
     /// Campeones contra los que gana o pierde, con los elegidos por el rival resaltados.
     pub(super) fn counters_card(&self, ui: &mut egui::Ui, s: &Snapshot, data: &StaticData, b: &Build) {
-        if b.strong_against.is_empty() && b.weak_against.is_empty() {
+        // Build contra un rival: solo con posiciones (no en ARAM / URF) y con rivales ya elegidos.
+        let rivals = s.champ.as_ref().is_some_and(|c| c.mode == "ranked") && !s.enemy_champs.is_empty();
+        if b.strong_against.is_empty() && b.weak_against.is_empty() && !rivals {
             return;
         }
         card(ui, t("Enfrentamientos"), |ui| {
@@ -159,7 +164,104 @@ impl App {
             if highlighted {
                 ui.label(RichText::new(t("Marco bronce: elegido por el equipo rival.")).size(11.5).color(DIM));
             }
+            if let (true, Some(c)) = (rivals, &s.champ) {
+                if !b.strong_against.is_empty() || !b.weak_against.is_empty() {
+                    ui.add_space(4.0);
+                    ui.separator();
+                }
+                self.matchup_section(ui, s, data, c);
+            }
         });
+    }
+
+    /// Un botón por campeón elegido por el rival y, al pulsarlo, la build de OP.GG contra él.
+    fn matchup_section(&self, ui: &mut egui::Ui, s: &Snapshot, data: &StaticData, c: &worker::ChampView) {
+        // La mostrada solo vale si es de un rival que sigue en la lista.
+        let shown = s.matchup.as_ref().filter(|m| s.enemy_champs.contains(&m.enemy));
+        ui.label(RichText::new(t("Build contra un rival")).size(12.5).color(DIM));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            for &enemy in &s.enemy_champs {
+                let on = shown.is_some_and(|m| m.enemy == enemy);
+                let text = RichText::new(tf("Contra {}", &[&data.champ_name(enemy)])).size(12.5).color(if on { TEXT } else { DIM });
+                let path = champ_icon(enemy);
+                let button = match self.images.get(&path) {
+                    Some(bytes) => egui::Button::image_and_text(
+                        egui::Image::from_bytes(format!("bytes:/{path}"), egui::load::Bytes::Shared(bytes))
+                            .fit_to_exact_size(vec2(18.0, 18.0))
+                            .corner_radius(CornerRadius::same(3)),
+                        text,
+                    ),
+                    None => egui::Button::new(text),
+                }
+                .fill(if on { PANEL_HI } else { Color32::TRANSPARENT })
+                .stroke(Stroke::new(1.0_f32, if on { BRONZE.gamma_multiply(0.8) } else { BORDER }));
+                if ui.add(button).clicked() {
+                    let _ = self.tx.send(Cmd::LoadMatchup(enemy));
+                }
+            }
+        });
+        let Some(view) = shown else { return };
+        let enemy_name = data.champ_name(view.enemy);
+        let m = match &view.matchup {
+            worker::Load::Loading => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(t("Cargando enfrentamiento…")).size(12.5).color(DIM));
+                });
+                return;
+            }
+            worker::Load::Err(e) => {
+                ui.add(egui::Label::new(RichText::new(e).size(12.0).color(LOSS)).wrap());
+                return;
+            }
+            worker::Load::Ok(m) => m,
+        };
+        ui.add_space(2.0);
+        // Ventaja en la línea con el nombre en el idioma del cliente (el de OP.GG si no se reconoce).
+        let (advantage, color) = if m.lane_advantage.is_empty() {
+            (t("Línea igualada").to_string(), DIM)
+        } else {
+            let name = if view.advantage > 0 { data.champ_name(view.advantage) } else { m.lane_advantage.clone() };
+            (tf("Ventaja en la línea: {}", &[&name]), if view.advantage == c.id { WIN } else if view.advantage == view.enemy { LOSS } else { TEXT })
+        };
+        ui.label(RichText::new(advantage).size(12.5).strong().color(color));
+        let st = &m.build.stats;
+        if st.play > 0 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tf("{} de victorias", &[&pct(st.win_rate)])).size(12.0).strong().color(wr_color(st.win_rate * 100.0)));
+                ui.label(RichText::new(tf("{} partidas", &[&thousands(st.play)])).size(12.0).color(DIM));
+            });
+        }
+        if st.core_play > 0 {
+            ui.label(
+                RichText::new(tf("Núcleo de objetos: {} de victorias en {} partidas", &[&pct(st.core_win_rate), &thousands(st.core_play)]))
+                    .size(12.0)
+                    .color(DIM),
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for id in &m.build.spells {
+                self.entry_icon(ui, &data.spells, *id, 28.0);
+            }
+            ui.add_space(8.0);
+            for (k, id) in m.build.core.iter().enumerate() {
+                if k > 0 {
+                    ui.label(RichText::new("›").size(14.0).color(BRONZE));
+                }
+                self.entry_icon(ui, &data.items, *id, 30.0);
+            }
+        });
+        if !m.tip.is_empty() {
+            ui.add_space(2.0);
+            ui.label(RichText::new(t("Consejo de OP.GG")).size(11.5).strong().color(DIM));
+            ui.add(egui::Label::new(RichText::new(&m.tip).size(12.5).color(TEXT)).wrap());
+        }
+        ui.add_space(4.0);
+        if primary(ui, c.locked, &tf("Importar contra {}", &[&enemy_name])).on_disabled_hover_text(t("Bloquea el campeón primero")).clicked() {
+            let _ = self.tx.send(Cmd::ImportMatchup);
+        }
     }
 
     /// Antes de elegir campeón: tier list de la posición y sugerencias de baneo.

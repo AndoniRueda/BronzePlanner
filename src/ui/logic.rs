@@ -21,6 +21,28 @@ pub fn meta_ids(meta: &[MetaChamp], lookup: &HashMap<String, i64>) -> Vec<i64> {
     meta.iter().map(|m| lookup.get(&normalize(&m.name)).copied().unwrap_or(0)).collect()
 }
 
+/// Id del campeón con ese nombre de OP.GG (en inglés, p. ej. "Wukong" o "Dr. Mundo").
+pub fn champ_id_by_name<'a>(aliases: impl IntoIterator<Item = (i64, &'a str)>, name: &str) -> Option<i64> {
+    if name.trim().is_empty() {
+        return None;
+    }
+    champ_lookup(aliases).get(&normalize(name)).copied()
+}
+
+/// Filtro de rango de las builds (`Config::build_tier`) -> nombre visible.
+/// "" y "emerald_plus" son lo mismo (el valor por defecto de OP.GG).
+pub fn build_tier_name(tier: &str) -> &'static str {
+    use crate::i18n::t;
+    match tier {
+        "all" => t("Todos los rangos"),
+        "gold_plus" => t("Oro+"),
+        "platinum_plus" => t("Platino+"),
+        "diamond_plus" => t("Diamante+"),
+        "master_plus" => t("Maestro+"),
+        _ => t("Esmeralda+"),
+    }
+}
+
 /// Sugerencias de baneo: los 3 campeones de tier 1 o 2 más baneados de la posición.
 pub fn ban_suggestions(meta: &[(i64, MetaChamp)]) -> Vec<&(i64, MetaChamp)> {
     let mut strong: Vec<&(i64, MetaChamp)> = meta.iter().filter(|(_, m)| (1..=2).contains(&m.tier)).collect();
@@ -231,6 +253,29 @@ mod tests {
         let lookup = champ_lookup([(62, "MonkeyKing"), (36, "DrMundo"), (888, "Renata"), (20, "Nunu"), (1, "Annie")]);
         let list = [meta("Wukong", 1, 0.0), meta("Dr. Mundo", 2, 0.0), meta("Renata Glasc", 3, 0.0), meta("Nunu & Willump", 3, 0.0), meta("Annie", 4, 0.0), meta("Nadie", 5, 0.0)];
         assert_eq!(meta_ids(&list, &lookup), vec![62, 36, 888, 20, 1, 0]);
+    }
+
+    #[test]
+    fn champ_by_english_name() {
+        let aliases = [(62, "MonkeyKing"), (36, "DrMundo"), (238, "Zed")];
+        assert_eq!(champ_id_by_name(aliases, "Zed"), Some(238));
+        assert_eq!(champ_id_by_name(aliases, "Wukong"), Some(62));
+        assert_eq!(champ_id_by_name(aliases, "Dr. Mundo"), Some(36));
+        assert_eq!(champ_id_by_name(aliases, ""), None);
+        assert_eq!(champ_id_by_name(aliases, "Nadie"), None);
+    }
+
+    #[test]
+    fn build_tier_names() {
+        crate::i18n::set("es");
+        assert_eq!(build_tier_name(""), "Esmeralda+");
+        assert_eq!(build_tier_name("emerald_plus"), "Esmeralda+");
+        assert_eq!(build_tier_name("diamond_plus"), "Diamante+");
+        assert_eq!(build_tier_name("all"), "Todos los rangos");
+        // Todos los filtros de OP.GG tienen nombre propio.
+        for t in crate::opgg::BUILD_TIERS {
+            assert!(!build_tier_name(t).is_empty());
+        }
     }
 
     #[test]

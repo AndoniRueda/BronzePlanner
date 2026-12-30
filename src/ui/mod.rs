@@ -638,6 +638,7 @@ struct Snapshot {
     own: Option<Load<ProfileView>>,
     details: HashMap<String, Load<Arc<GameDetail>>>,
     enemy_champs: Vec<i64>,
+    matchup: Option<worker::MatchupView>,
     assigned: String,
     mastery: Option<Arc<HashMap<i64, (i64, i64)>>>,
     meta: HashMap<String, (Instant, Load<worker::Meta>)>,
@@ -669,6 +670,7 @@ impl Snapshot {
             own: s.own.clone(),
             details: s.details.clone(),
             enemy_champs: s.enemy_champs.clone(),
+            matchup: s.matchup.clone(),
             assigned: s.assigned.clone(),
             mastery: s.mastery.clone(),
             meta: s.meta.clone(),
@@ -775,7 +777,7 @@ impl App {
             });
             if let Some(Load::Ok(b)) = &s.build {
                 ui.add_space(6.0);
-                panels::reliability(ui, &b.stats);
+                panels::reliability(ui, &b.stats, &self.cfg.build_tier);
             }
             if c.mode == "ranked" {
                 ui.add_space(8.0);
@@ -988,6 +990,16 @@ impl App {
                     self.cfg.flash_on_f = k == "F";
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label(t("Datos de la build"));
+                // "emerald_plus" es el valor por defecto de OP.GG: no se lista dos veces.
+                let label = |tier: &str| if tier.is_empty() { t("Esmeralda+ (por defecto)") } else { logic::build_tier_name(tier) };
+                egui::ComboBox::from_id_salt("build_tier").selected_text(label(&self.cfg.build_tier)).width(190.0).show_ui(ui, |ui| {
+                    for tier in std::iter::once("").chain(crate::opgg::BUILD_TIERS.into_iter().filter(|x| *x != "emerald_plus")) {
+                        ui.selectable_value(&mut self.cfg.build_tier, tier.to_string(), label(tier));
+                    }
+                });
+            });
         });
 
         card(ui, t("Ventana"), |ui| {
@@ -1067,6 +1079,12 @@ impl App {
                     );
                 });
             }
+            toggle(
+                ui,
+                &mut self.cfg.next_item,
+                t("Siguiente objeto del núcleo"),
+                t("Icono del siguiente objeto del núcleo de la build importada que aún no tienes, bajo el CS."),
+            );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(t("Comparar CS con"));
