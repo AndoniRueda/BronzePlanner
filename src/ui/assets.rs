@@ -30,6 +30,8 @@ pub struct StaticData {
     pub perks: HashMap<i64, Entry>,
     pub spells: HashMap<i64, Entry>,
     pub champs: HashMap<i64, Entry>,
+    /// Alias interno de cada campeón ("MonkeyKing"), para cruzar con los nombres de OP.GG.
+    pub aliases: HashMap<i64, String>,
 }
 
 pub fn champ_icon(id: i64) -> String {
@@ -85,21 +87,22 @@ impl StaticData {
         };
         let mut perks = list(&src.json("/lol-game-data/assets/v1/perks.json")?);
         perks.extend(list(&src.json("/lol-game-data/assets/v1/perkstyles.json")?["styles"]));
-        let champs = src
-            .json("/lol-game-data/assets/v1/champion-summary.json")?
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|c| {
-                let id = c["id"].as_i64().filter(|i| *i > 0)?;
-                Some((id, Entry { name: c["name"].as_str()?.to_string(), icon: champ_icon(id) }))
-            })
-            .collect();
+        let summary = src.json("/lol-game-data/assets/v1/champion-summary.json")?;
+        let mut champs = HashMap::new();
+        let mut aliases = HashMap::new();
+        for c in summary.as_array().into_iter().flatten() {
+            let (Some(id), Some(name)) = (c["id"].as_i64().filter(|i| *i > 0), c["name"].as_str()) else { continue };
+            champs.insert(id, Entry { name: name.to_string(), icon: champ_icon(id) });
+            if let Some(alias) = c["alias"].as_str() {
+                aliases.insert(id, alias.to_string());
+            }
+        }
         Ok(Self {
             items: list(&src.json("/lol-game-data/assets/v1/items.json")?),
             perks,
             spells: list(&src.json("/lol-game-data/assets/v1/summoner-spells.json")?),
             champs,
+            aliases,
         })
     }
 

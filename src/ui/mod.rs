@@ -1,6 +1,8 @@
 //! Ventana de Bronze Planner (proceso aparte: solo existe mientras está abierta).
 
 mod assets;
+mod logic;
+mod panels;
 mod views;
 mod worker;
 
@@ -271,11 +273,34 @@ struct App {
     saved_cfg: Config,
     /// Riot ID y región ("Nombre#TAG@EUW") de la última carga pedida del perfil propio.
     own_sent: Option<String>,
+    /// Novedades de la versión recién instalada (texto plano) y si están desplegadas.
+    updated_notes: String,
+    notes_open: bool,
+    /// Posición elegida a mano para la tier list (si no, la asignada o mid) y últimas peticiones.
+    meta_pos: Option<String>,
+    meta_sent: HashMap<String, Instant>,
+    /// Historial de LP leído del disco (como mucho cada 30 s).
+    lp_cache: Option<(Instant, Arc<Vec<crate::lp::Entry>>)>,
+    /// Modo de ventana del juego e instalación presente (leen ficheros: como mucho cada 5 s).
+    system_info: Option<(Instant, Option<u8>, bool)>,
+    /// Primer clic en "Desinstalar" (el segundo, antes de 5 s, confirma).
+    uninstall_armed: Option<Instant>,
+    uninstall_error: Option<String>,
+    /// Tabla de CS por rango para el resumen de partida (se relee como mucho cada minuto).
+    bench: Option<(Instant, crate::benchmark::Table)>,
+    /// Ctrl+F: llevar el foco al campo de búsqueda en el próximo frame.
+    focus_search: bool,
 }
 
 /// "Nombre#TAG" con nombre y tag no vacíos.
 fn riot_id_ok(id: &str) -> bool {
     id.trim().rsplit_once('#').is_some_and(|(n, t)| !n.trim().is_empty() && !t.trim().is_empty())
+}
+
+/// Zoom de la ventana entre 0,8 y 1,6, redondeado a décimas.
+fn clamp_zoom(z: f32) -> f32 {
+    let z = if z.is_finite() { z } else { 1.0 };
+    (z.clamp(0.8, 1.6) * 10.0).round() / 10.0
 }
 
 /// ¿Necesita este carácter la fuente de respaldo?
@@ -337,6 +362,10 @@ impl App {
         let (tx, rx) = channel();
         worker::spawn(shared.clone(), ctx.clone(), rx);
         let cfg = Config::load();
+        // Zoom propio (Ctrl +/−/0, guardado en la configuración) en lugar del de egui.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.set_zoom_factor(clamp_zoom(cfg.ui_zoom));
+        let updated = crate::update::take_updated();
         let mut own_sent = None;
         if riot_id_ok(&cfg.own_riot_id) {
             own_sent = Some(format!("{}@{}", cfg.own_riot_id, cfg.own_region));
@@ -385,7 +414,17 @@ impl App {
             cs_status: Default::default(),
             cs_busy: Default::default(),
             settings_info: None,
-            updated_notice: crate::update::take_updated().map(|u| tf("Actualizado a la v{} (tenías la v{}).", &[&u.to, &u.from])),
+            updated_notes: updated.as_ref().map(|u| logic::clean_notes(&u.notes)).unwrap_or_default(),
+            notes_open: false,
+            updated_notice: updated.map(|u| tf("Actualizado a la v{} (tenías la v{}).", &[&u.to, &u.from])),
+            meta_pos: None,
+            meta_sent: HashMap::new(),
+            lp_cache: None,
+            system_info: None,
+            uninstall_armed: None,
+            uninstall_error: None,
+            bench: None,
+            focus_search: false,
         }
     }
 
@@ -474,9 +513,13 @@ impl egui_software_backend::App for App {
         pointer_on_clickable(ui.ctx());
         // Textos relativos ("hace 5 min"): el hilo de datos solo repinta si algo cambia.
         ui.ctx().request_repaint_after(Duration::from_secs(60));
+        self.shortcuts(ui.ctx());
         if s.phase != self.last_phase {
             match s.phase.as_str() {
-                "ChampSelect" => self.tab = Tab::Build,
+                "ChampSelect" => {
+                    self.tab = Tab::Build;
+                    self.meta_pos = None;
+                }
                 "GameStart" | "InProgress" => self.tab = Tab::Game,
                 _ => {}
             }
@@ -549,8 +592,20 @@ impl egui_software_backend::App for App {
                             if ui.small_button(t("Cerrar")).clicked() {
                                 self.updated_notice = None;
                             }
+                            if !self.updated_notes.is_empty() {
+                                let label = if self.notes_open { t("Ocultar novedades") } else { t("Novedades") };
+                                if ui.small_button(label).clicked() {
+                                    self.notes_open = !self.notes_open;
+                                }
+                            }
                         });
                     });
+                    if self.notes_open {
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().id_salt("notes").max_height(180.0).show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(&self.updated_notes).size(12.5).color(TEXT)).wrap());
+                        });
+                    }
                 });
                 ui.add_space(8.0);
             }
@@ -582,6 +637,14 @@ struct Snapshot {
     search: Option<Load<ProfileView>>,
     own: Option<Load<ProfileView>>,
     details: HashMap<String, Load<Arc<GameDetail>>>,
+    enemy_champs: Vec<i64>,
+    assigned: String,
+    mastery: Option<Arc<HashMap<i64, (i64, i64)>>>,
+    meta: HashMap<String, (Instant, Load<worker::Meta>)>,
+    premades: HashMap<String, usize>,
+    eog: Option<logic::Eog>,
+    eog_at: Option<Instant>,
+    eog_lp: Option<crate::lp::Entry>,
 }
 
 impl Snapshot {
@@ -605,6 +668,14 @@ impl Snapshot {
             search: s.search.clone(),
             own: s.own.clone(),
             details: s.details.clone(),
+            enemy_champs: s.enemy_champs.clone(),
+            assigned: s.assigned.clone(),
+            mastery: s.mastery.clone(),
+            meta: s.meta.clone(),
+            premades: s.premades.clone(),
+            eog: s.eog.clone(),
+            eog_at: s.eog_at,
+            eog_lp: s.eog_lp.clone(),
         }
     }
 }
@@ -675,7 +746,11 @@ impl App {
             } else {
                 t("La build aparecerá al entrar en la selección de campeón.")
             };
-            empty_state(ui, t("Sin campeón"), msg);
+            card(ui, "", |ui| {
+                ui.label(RichText::new(t("Sin campeón")).size(16.0).strong());
+                ui.add(egui::Label::new(RichText::new(msg).color(DIM)).wrap());
+            });
+            self.meta_view(ui, s);
             return;
         };
         let name = s.data.as_ref().map(|d| d.champ_name(c.id)).unwrap_or_default();
@@ -698,6 +773,10 @@ impl App {
                     ui.label(RichText::new(txt).size(12.0).color(color));
                 });
             });
+            if let Some(Load::Ok(b)) = &s.build {
+                ui.add_space(6.0);
+                panels::reliability(ui, &b.stats);
+            }
             if c.mode == "ranked" {
                 ui.add_space(8.0);
                 let opts: Vec<(&str, &str)> = POSITIONS.iter().map(|p| (*p, pos_name(p))).collect();
@@ -733,6 +812,8 @@ impl App {
             }
         };
         let Some(data) = s.data.clone() else { return };
+        self.own_champ_stats(ui, s, c.id);
+        self.counters_card(ui, s, &data, b);
 
         card(ui, t("Hechizos"), |ui| {
             ui.horizontal(|ui| {
@@ -911,9 +992,35 @@ impl App {
 
         card(ui, t("Ventana"), |ui| {
             toggle(ui, &mut self.cfg.auto_open, t("Abrir sola en la selección de campeón"), "");
+            ui.label(
+                RichText::new(t("Atajos: Ctrl+1…5 cambian de pestaña · Ctrl+F busca · Ctrl + / Ctrl − / Ctrl+0 cambian el zoom."))
+                    .size(12.0)
+                    .color(DIM),
+            );
         });
 
+        card(ui, t("Partida encontrada"), |ui| {
+            toggle(
+                ui,
+                &mut self.cfg.auto_accept,
+                t("Aceptar la partida automáticamente"),
+                t("Solo acepta la comprobación de partida encontrada: no elige ni bloquea campeones. Funciona con Bronze Planner en segundo plano."),
+            );
+        });
+
+        let (window_mode, installed) = self.system_texts();
         card(ui, t("En partida"), |ui| {
+            if window_mode == Some(0) {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(t("El juego está en pantalla completa: los overlays solo se ven en modo sin bordes o ventana."))
+                            .size(12.0)
+                            .color(LOSS),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(2.0);
+            }
             toggle(
                 ui,
                 &mut self.cfg.skill_overlay,
@@ -939,10 +1046,27 @@ impl App {
             }
             toggle(
                 ui,
+                &mut self.cfg.team_gold,
+                t("Diferencia de oro del equipo (con TAB)"),
+                t("Valor total de los objetos de tu equipo frente al rival, con las mismas reglas que la de cada jugador."),
+            );
+            toggle(
+                ui,
                 &mut self.cfg.cs_overlay,
                 t("CS por minuto frente a un rango"),
                 t("Arriba a la derecha durante la partida. La API del juego actualiza el CS de 10 en 10."),
             );
+            if self.cfg.cs_overlay {
+                ui.horizontal(|ui| {
+                    ui.add_space(42.0);
+                    toggle(
+                        ui,
+                        &mut self.cfg.cs_goal,
+                        t("CS objetivo en el overlay"),
+                        t("CS que deberías llevar en el próximo minuto clave (10, 15, 20…) según el rango de referencia."),
+                    );
+                });
+            }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(t("Comparar CS con"));
@@ -1043,6 +1167,9 @@ impl App {
             ui.label(RichText::new(t("Builds y perfiles: OP.GG. Iconos: cliente de LoL / CommunityDragon.")).size(12.0).color(DIM));
             if ui.button(t("Abrir carpeta (log y configuración)")).clicked() {
                 let _ = std::process::Command::new(crate::win::windows_exe("explorer.exe")).arg(crate::log::data_dir()).spawn();
+            }
+            if installed {
+                self.uninstall_button(ui);
             }
             ui.add_space(4.0);
             ui.label(

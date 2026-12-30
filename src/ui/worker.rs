@@ -6,7 +6,8 @@ use crate::config::Config;
 use crate::i18n::t;
 use crate::import::{self, GameData, Store};
 use crate::lcu::{self, Lcu};
-use crate::opgg::{self, Build, GameDetail, Match, OpGg, Profile};
+use super::logic::{self, Eog};
+use crate::opgg::{self, Build, GameDetail, Match, MetaChamp, OpGg, Profile};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -19,6 +20,14 @@ const HISTORY: u32 = 10;
 const STATIC_RETRY: Duration = Duration::from_secs(60);
 /// Validez de una build de OP.GG en la caché de la ventana.
 const BUILD_TTL: Duration = Duration::from_secs(6 * 3600);
+/// Validez de la tier list de una posición.
+pub const META_TTL: Duration = Duration::from_secs(3600);
+/// Tras la partida: buscar el cambio de LP cada 10 s durante 2 min.
+const LP_POLL: Duration = Duration::from_secs(10);
+pub const LP_WAIT: Duration = Duration::from_secs(120);
+
+/// Tier list de una posición con el id de cada campeón (0 si no se reconoce).
+pub type Meta = Arc<Vec<(i64, MetaChamp)>>;
 
 #[derive(Clone, PartialEq)]
 pub enum Load<T> {
@@ -92,6 +101,21 @@ pub struct State {
     own_seq: u64,
     /// Detalle de partidas del historial, por id de OP.GG.
     pub details: HashMap<String, Load<Arc<GameDetail>>>,
+    /// Campeones elegidos por el equipo rival en la selección (los ids son públicos; los nombres no).
+    pub enemy_champs: Vec<i64>,
+    /// Posición asignada en la selección (formato de OP.GG) o vacío.
+    pub assigned: String,
+    /// Maestría propia por campeón (una consulta por selección de campeón).
+    pub mastery: Option<Arc<HashMap<i64, (i64, i64)>>>,
+    /// Tier list por posición, con la hora de la respuesta.
+    pub meta: HashMap<String, (Instant, Load<Meta>)>,
+    /// Ids de las últimas partidas de cada jugador de la partida en curso, y grupos de premades.
+    recent: HashMap<String, Load<Vec<String>>>,
+    pub premades: HashMap<String, usize>,
+    /// Resumen de la última partida, cuándo se leyó y el cambio de LP que trajo.
+    pub eog: Option<Eog>,
+    pub eog_at: Option<Instant>,
+    pub eog_lp: Option<crate::lp::Entry>,
 }
 
 impl State {
@@ -109,6 +133,8 @@ impl State {
             self.champ.clone(),
             (build, self.build_key.clone()),
             (self.data.is_some(), self.client_riot_id.clone()),
+            (self.enemy_champs.clone(), self.assigned.clone(), self.mastery.is_some()),
+            (self.eog.is_some(), self.eog_lp.is_some()),
         )
     }
 }
@@ -121,6 +147,8 @@ pub enum Cmd {
     /// Cargar (o recargar) el perfil propio configurado.
     LoadOwn,
     MatchDetail { id: String, created_at: String, region: String },
+    /// Tier list de una posición (top|jungle|mid|adc|support).
+    LoadMeta(String),
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -139,6 +167,15 @@ struct Worker {
     last_phase: String,
     /// Próximo intento de descargar los datos estáticos de CommunityDragon.
     static_next: Instant,
+    /// Intentos de leer la maestría en esta selección (u8::MAX = leída).
+    mastery_tries: u8,
+    /// Resumen de fin de partida ya leído para esta partida.
+    eog_done: bool,
+    /// Hora (Unix) de la entrada de LP más reciente al empezar la partida.
+    lp_before: Option<u64>,
+    lp_polled: Option<Instant>,
+    /// Rol de la última selección (para comparar el CS si el cliente no lo da al final).
+    game_role: Option<usize>,
 }
 
 pub fn spawn(shared: Shared, ctx: egui::Context, rx: Receiver<Cmd>) {
@@ -155,6 +192,11 @@ pub fn spawn(shared: Shared, ctx: egui::Context, rx: Receiver<Cmd>) {
             names: HashMap::new(),
             last_phase: String::new(),
             static_next: Instant::now(),
+            mastery_tries: 0,
+            eog_done: false,
+            lp_before: None,
+            lp_polled: None,
+            game_role: None,
         };
         w.state().region = opgg::region(&Config::load().region);
         loop {
@@ -279,21 +321,40 @@ impl Worker {
             }
         };
         let live = |p: &str| matches!(p, "GameStart" | "InProgress" | "Reconnect");
+        let last = self.last_phase.clone();
+        let new_game = phase != last && live(&phase) && !live(&last);
         {
             let mut s = self.state();
             s.connected = true;
             s.phase = phase.clone();
-            let last = self.last_phase.as_str();
             if phase != last {
-                if phase == "ChampSelect" || (live(&phase) && !live(last) && last != "ChampSelect") {
+                if phase == "ChampSelect" || (new_game && last != "ChampSelect") {
                     // Selección o partida nueva: fuera los jugadores y perfiles de la anterior.
                     s.players.clear();
                     s.profiles.clear();
+                    s.recent.clear();
+                    s.premades.clear();
+                    s.eog = None;
+                    s.eog_at = None;
+                    s.eog_lp = None;
+                    if phase == "ChampSelect" {
+                        s.mastery = None;
+                    }
                 } else if live(&phase) {
                     // De la selección a la partida: reintentar los perfiles que fallaron.
                     s.profiles.retain(|_, p| !matches!(p, Load::Err(_)));
                 }
             }
+        }
+        if phase != last && phase == "ChampSelect" {
+            self.mastery_tries = 0;
+            self.game_role = None;
+            self.eog_done = false;
+        }
+        if new_game {
+            // Para reconocer después la entrada de LP de esta partida.
+            self.lp_before = crate::lp::history().first().map(|e| e.time);
+            self.eog_done = false;
         }
         self.last_phase = phase.clone();
         match phase.as_str() {
@@ -301,7 +362,61 @@ impl Worker {
             "GameStart" | "InProgress" | "Reconnect" => self.in_game(),
             // Fuera de selección y de partida: empezar de cero la próxima vez. Los jugadores de
             // la última partida siguen visibles hasta la siguiente selección.
-            _ => self.reset_champ(),
+            other => {
+                self.reset_champ();
+                if other == "EndOfGame" {
+                    self.end_of_game();
+                }
+            }
+        }
+        self.poll_lp();
+    }
+
+    /// Resumen de la partida terminada: una sola lectura por partida.
+    fn end_of_game(&mut self) {
+        if self.eog_done {
+            return;
+        }
+        let Some(lcu) = self.lcu.as_ref() else { return };
+        let Some(mut e) = lcu.get("/lol-end-of-game/v1/eog-stats-block").ok().as_ref().and_then(logic::parse_eog) else {
+            return;
+        };
+        self.eog_done = true;
+        if e.role.is_none() {
+            e.role = self.game_role;
+        }
+        let mut s = self.state();
+        s.eog = Some(e);
+        s.eog_at = Some(Instant::now());
+        s.eog_lp = None;
+    }
+
+    /// Tras la partida, busca en el historial de LP (que apunta el proceso de fondo) la entrada
+    /// nueva: como mucho cada 10 s y durante 2 min.
+    fn poll_lp(&mut self) {
+        let at = {
+            let s = self.state();
+            match (s.eog_at, &s.eog_lp) {
+                (Some(at), None) => at,
+                _ => return,
+            }
+        };
+        if at.elapsed() > LP_WAIT {
+            if self.lp_polled.take().is_some() {
+                // Fin de la espera: quitar el "esperando" de la ventana.
+                self.ctx.request_repaint();
+            }
+            return;
+        }
+        if self.lp_polled.is_some_and(|t| t.elapsed() < LP_POLL) {
+            return;
+        }
+        self.lp_polled = Some(Instant::now());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let since = self.lp_before.unwrap_or(now.saturating_sub(at.elapsed().as_secs() + 180));
+        if let Some(e) = crate::lp::history().into_iter().find(|e| e.time > since) {
+            self.state().eog_lp = Some(e);
+            self.ctx.request_repaint();
         }
     }
 
@@ -313,6 +428,8 @@ impl Worker {
         s.build = None;
         s.build_key.clear();
         s.import_msg = None;
+        s.enemy_champs.clear();
+        s.assigned.clear();
     }
 
     /// Solo para capturas de pantalla (README): muestra la build de un campeón sin estar en la
@@ -346,6 +463,39 @@ impl Worker {
         if self.mode.is_none() {
             self.mode = Some(import::detect_mode(lcu).1);
         }
+        if self.mastery_tries < 3 {
+            match lcu.get("/lol-champion-mastery/v1/local-player/champion-mastery") {
+                Ok(v) => {
+                    self.mastery_tries = u8::MAX;
+                    self.state().mastery = Some(Arc::new(logic::parse_mastery(&v)));
+                }
+                Err(_) => self.mastery_tries += 1,
+            }
+        }
+        // Campeones del rival (visibles en el cliente al elegirlos) y posición asignada.
+        let enemies: Vec<i64> = session["theirTeam"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["championId"].as_i64().filter(|id| *id > 0))
+            .collect();
+        let assigned = match pick.assigned.as_str() {
+            "top" => "top",
+            "jungle" => "jungle",
+            "middle" => "mid",
+            "bottom" => "adc",
+            "utility" => "support",
+            _ => "",
+        };
+        {
+            let mut s = self.state();
+            if s.enemy_champs != enemies {
+                s.enemy_champs = enemies;
+            }
+            if s.assigned != assigned {
+                s.assigned = assigned.to_string();
+            }
+        }
 
         // Aliados cuyo nombre muestra Riot (en clasificatoria los oculta: no se intenta revelar).
         let mut players = Vec::new();
@@ -378,6 +528,9 @@ impl Worker {
             Some(p) => p.clone(),
             None => self.store.position(&c, &pick.assigned, mode),
         };
+        if mode == "ranked" {
+            self.game_role = crate::benchmark::role_index(&pos);
+        }
         let key = format!("{champ_id}|{pos}|{mode}");
         let support_items = self.gd.as_ref().map(|g| g.support_items.clone()).unwrap_or_default();
         let support_of = move |b: &Build, pos: &str| {
@@ -459,6 +612,7 @@ impl Worker {
             let s = self.state();
             s.players.len() >= 10 && s.players.iter().all(|p| !p.spells.is_empty())
         };
+        self.load_recent();
         if complete {
             return;
         }
@@ -520,6 +674,45 @@ impl Worker {
         }
         if !players.is_empty() {
             self.set_players(players);
+            self.load_recent();
+        }
+    }
+
+    /// Últimas partidas de cada jugador de la partida en curso (una vez por partida), para
+    /// reconocer a los que juegan juntos. Solo en pantalla de carga / partida: ahí Riot muestra
+    /// los nombres de los 10.
+    fn load_recent(&mut self) {
+        let (players, region) = {
+            let s = self.state();
+            (s.players.clone(), s.region.clone())
+        };
+        for p in players {
+            let id = p.riot_id();
+            {
+                let mut s = self.state();
+                if s.recent.contains_key(&id) {
+                    continue;
+                }
+                s.recent.insert(id.clone(), Load::Loading);
+            }
+            let (opgg, region) = (self.store.opgg.clone(), region.clone());
+            background(
+                &self.shared,
+                &self.ctx,
+                move || opgg.matches(&p.game_name, &p.tag_line, &region, HISTORY).map(|m| m.into_iter().map(|m| m.id).collect()),
+                move |s, r| {
+                    s.recent.insert(id, r);
+                    let list: Vec<(String, bool, Vec<String>)> = s
+                        .players
+                        .iter()
+                        .filter_map(|p| match s.recent.get(&p.riot_id()) {
+                            Some(Load::Ok(m)) => Some((p.riot_id(), p.blue, m.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    s.premades = logic::premade_groups(&list);
+                },
+            );
         }
     }
 
@@ -625,6 +818,40 @@ impl Worker {
                     move || opgg.game_detail(&region, &game_id, &created_at).map(Arc::new),
                     move |s, r| {
                         s.details.insert(id, r);
+                    },
+                );
+            }
+            Cmd::LoadMeta(pos) => {
+                let busy = match self.state().meta.get(&pos) {
+                    Some((_, Load::Loading)) => true,
+                    Some((at, Load::Ok(_))) => at.elapsed() < META_TTL,
+                    Some((at, Load::Err(_))) => at.elapsed() < Duration::from_secs(60),
+                    None => false,
+                };
+                if busy {
+                    return;
+                }
+                self.state().meta.insert(pos.clone(), (Instant::now(), Load::Loading));
+                let p = pos.clone();
+                background(
+                    &self.shared,
+                    &self.ctx,
+                    move || opgg.tier_list(&p),
+                    move |s, r| {
+                        let r = match r {
+                            Load::Ok(list) => {
+                                let lookup = s
+                                    .data
+                                    .as_ref()
+                                    .map(|d| logic::champ_lookup(d.aliases.iter().map(|(id, a)| (*id, a.as_str()))))
+                                    .unwrap_or_default();
+                                let ids = logic::meta_ids(&list, &lookup);
+                                Load::Ok(Arc::new(ids.into_iter().zip(list).collect()))
+                            }
+                            Load::Err(e) => Load::Err(e),
+                            Load::Loading => Load::Loading,
+                        };
+                        s.meta.insert(pos, (Instant::now(), r));
                     },
                 );
             }
