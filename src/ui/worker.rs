@@ -11,10 +11,14 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_secs(1);
 const HISTORY: u32 = 10;
+/// Espera entre intentos de descargar los datos estáticos de CommunityDragon.
+const STATIC_RETRY: Duration = Duration::from_secs(60);
+/// Validez de una build de OP.GG en la caché de la ventana.
+const BUILD_TTL: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Clone, PartialEq)]
 pub enum Load<T> {
@@ -23,7 +27,7 @@ pub enum Load<T> {
     Err(String),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct ChampView {
     pub id: i64,
     pub locked: bool,
@@ -55,6 +59,8 @@ impl Player {
 pub struct ProfileView {
     pub profile: Profile,
     pub matches: Vec<Match>,
+    /// Error al pedir el historial (el perfil sí llegó).
+    pub matches_error: Option<String>,
     pub region: String,
 }
 
@@ -69,6 +75,9 @@ pub struct State {
     pub data: Option<Arc<StaticData>>,
     pub champ: Option<ChampView>,
     pub build: Option<Load<Build>>,
+    /// Campeón|posición|modo de la build mostrada (o pedida): descarta respuestas viejas.
+    pub build_key: String,
+    builds: HashMap<String, (Instant, Build)>,
     pub support_item: Option<i64>,
     /// Resultado de la última importación manual (ok, mensaje).
     pub import_msg: Option<(bool, String)>,
@@ -78,8 +87,30 @@ pub struct State {
     pub profiles: HashMap<String, Load<Profile>>,
     pub search: Option<Load<ProfileView>>,
     pub own: Option<Load<ProfileView>>,
+    /// Número de la última búsqueda / carga del perfil propio: solo vale la respuesta de la última.
+    search_seq: u64,
+    own_seq: u64,
     /// Detalle de partidas del historial, por id de OP.GG.
-    pub details: HashMap<String, Load<GameDetail>>,
+    pub details: HashMap<String, Load<Arc<GameDetail>>>,
+}
+
+impl State {
+    /// Lo que cambia la ventana tras una consulta al cliente (para repintar solo si hace falta).
+    fn fingerprint(&self) -> impl PartialEq {
+        let build = match &self.build {
+            None => 0,
+            Some(Load::Loading) => 1,
+            Some(Load::Ok(_)) => 2,
+            Some(Load::Err(_)) => 3,
+        };
+        (
+            (self.connected, self.phase.clone()),
+            self.players.clone(),
+            self.champ.clone(),
+            (build, self.build_key.clone()),
+            (self.data.is_some(), self.client_riot_id.clone()),
+        )
+    }
 }
 
 pub enum Cmd {
@@ -103,9 +134,11 @@ struct Worker {
     /// Modo de la selección de campeón actual (se consulta una vez por selección).
     mode: Option<Option<&'static str>>,
     pos_override: Option<String>,
-    build_key: String,
-    build: Option<Build>,
     names: HashMap<String, (String, String)>,
+    /// Fase de la consulta anterior (para detectar el inicio de una selección o partida nueva).
+    last_phase: String,
+    /// Próximo intento de descargar los datos estáticos de CommunityDragon.
+    static_next: Instant,
 }
 
 pub fn spawn(shared: Shared, ctx: egui::Context, rx: Receiver<Cmd>) {
@@ -119,22 +152,33 @@ pub fn spawn(shared: Shared, ctx: egui::Context, rx: Receiver<Cmd>) {
             gd: None,
             mode: None,
             pos_override: None,
-            build_key: String::new(),
-            build: None,
             names: HashMap::new(),
+            last_phase: String::new(),
+            static_next: Instant::now(),
         };
         w.state().region = opgg::region(&Config::load().region);
         loop {
+            let before = w.state().fingerprint();
             w.tick();
-            w.ctx.request_repaint();
+            if w.state().fingerprint() != before {
+                w.ctx.request_repaint();
+            }
+            let mut handled = false;
             match rx.recv_timeout(POLL) {
-                Ok(cmd) => w.handle(cmd),
+                Ok(cmd) => {
+                    w.handle(cmd);
+                    handled = true;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             // Atender órdenes encadenadas sin esperar al siguiente segundo.
             while let Ok(cmd) = rx.try_recv() {
                 w.handle(cmd);
+                handled = true;
+            }
+            if handled {
+                w.ctx.request_repaint();
             }
         }
     });
@@ -161,9 +205,13 @@ fn background<T: Send + 'static>(
 fn profile_view(opgg: &OpGg, name: &str, tag: &str, region: &str) -> Result<ProfileView, String> {
     let (p, m) = std::thread::scope(|s| {
         let m = s.spawn(|| opgg.matches(name, tag, region, HISTORY));
-        (opgg.profile(name, tag, region), m.join().unwrap_or_else(|_| Ok(Vec::new())))
+        (opgg.profile(name, tag, region), m.join().unwrap_or_else(|_| Err("error interno".into())))
     });
-    Ok(ProfileView { profile: p?, matches: m.unwrap_or_default(), region: region.to_string() })
+    let (matches, matches_error) = match m {
+        Ok(m) => (m, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    Ok(ProfileView { profile: p?, matches, matches_error, region: region.to_string() })
 }
 
 impl Worker {
@@ -195,11 +243,20 @@ impl Worker {
 
     fn tick(&mut self) {
         self.connect();
-        if self.state().data.is_none() {
-            // Cliente cerrado: nombres e iconos desde CommunityDragon (para el buscador).
-            if let Ok(d) = StaticData::load(&Source::Cdn(&cdn_agent())) {
-                self.state().data = Some(Arc::new(d));
-            }
+        if self.state().data.is_none() && self.static_next <= Instant::now() {
+            // Cliente cerrado: nombres e iconos desde CommunityDragon (para el buscador), en otro
+            // hilo y como mucho un intento por minuto si no hay conexión.
+            self.static_next = Instant::now() + STATIC_RETRY;
+            background(
+                &self.shared,
+                &self.ctx,
+                || StaticData::load(&Source::Cdn(&cdn_agent())),
+                |s, r| {
+                    if let (Load::Ok(d), None) = (r, &s.data) {
+                        s.data = Some(Arc::new(d));
+                    }
+                },
+            );
         }
         if std::env::var("BP_UI_CHAMP").is_ok_and(|v| !v.is_empty()) {
             self.preview();
@@ -217,30 +274,45 @@ impl Worker {
                 // El cliente se ha cerrado.
                 self.lcu = None;
                 self.gd = None;
+                self.reset_champ();
                 return;
             }
         };
+        let live = |p: &str| matches!(p, "GameStart" | "InProgress" | "Reconnect");
         {
             let mut s = self.state();
             s.connected = true;
             s.phase = phase.clone();
+            let last = self.last_phase.as_str();
+            if phase != last {
+                if phase == "ChampSelect" || (live(&phase) && !live(last) && last != "ChampSelect") {
+                    // Selección o partida nueva: fuera los jugadores y perfiles de la anterior.
+                    s.players.clear();
+                    s.profiles.clear();
+                } else if live(&phase) {
+                    // De la selección a la partida: reintentar los perfiles que fallaron.
+                    s.profiles.retain(|_, p| !matches!(p, Load::Err(_)));
+                }
+            }
         }
+        self.last_phase = phase.clone();
         match phase.as_str() {
             "ChampSelect" => self.champ_select(),
             "GameStart" | "InProgress" | "Reconnect" => self.in_game(),
-            _ => {
-                // Fuera de selección y de partida: empezar de cero la próxima vez.
-                self.mode = None;
-                self.pos_override = None;
-                self.build_key.clear();
-                self.build = None;
-                let mut s = self.state();
-                s.champ = None;
-                s.build = None;
-                s.import_msg = None;
-                s.players.clear();
-            }
+            // Fuera de selección y de partida: empezar de cero la próxima vez. Los jugadores de
+            // la última partida siguen visibles hasta la siguiente selección.
+            _ => self.reset_champ(),
         }
+    }
+
+    fn reset_champ(&mut self) {
+        self.mode = None;
+        self.pos_override = None;
+        let mut s = self.state();
+        s.champ = None;
+        s.build = None;
+        s.build_key.clear();
+        s.import_msg = None;
     }
 
     /// Solo para capturas de pantalla (README): muestra la build de un campeón sin estar en la
@@ -252,10 +324,10 @@ impl Worker {
         let Ok(id) = id.parse::<i64>() else { return };
         self.state().champ = Some(ChampView { id, locked: true, mode: "ranked", pos: pos.to_string() });
         let key = format!("preview|{id}|{pos}");
-        if key == self.build_key {
+        if key == self.state().build_key {
             return;
         }
-        self.build_key = key;
+        self.state().build_key = key;
         let result = self.store.build(alias, pos, "ranked");
         let support_item =
             result.as_ref().ok().filter(|_| pos == "support").and_then(|b| self.gd.as_ref()?.support_item(b));
@@ -268,7 +340,7 @@ impl Worker {
     }
 
     fn champ_select(&mut self) {
-        let lcu = self.lcu.as_ref().unwrap();
+        let Some(lcu) = self.lcu.as_ref() else { return };
         let Ok(session) = lcu.get("/lol-champ-select/v1/session") else { return };
         let Some(pick) = import::my_pick(&session) else { return };
         if self.mode.is_none() {
@@ -306,24 +378,55 @@ impl Worker {
             Some(p) => p.clone(),
             None => self.store.position(&c, &pick.assigned, mode),
         };
-        self.state().champ = Some(ChampView { id: champ_id, locked: pick.locked > 0, mode, pos: pos.clone() });
         let key = format!("{champ_id}|{pos}|{mode}");
-        if key == self.build_key {
-            return;
+        let support_items = self.gd.as_ref().map(|g| g.support_items.clone()).unwrap_or_default();
+        let support_of = move |b: &Build, pos: &str| {
+            if pos == "support" {
+                b.last.iter().copied().find(|i| support_items.contains(i))
+            } else {
+                None
+            }
+        };
+        {
+            let mut s = self.state();
+            if s.champ.as_ref().is_some_and(|old| old.id != champ_id) {
+                s.import_msg = None;
+            }
+            s.champ = Some(ChampView { id: champ_id, locked: pick.locked > 0, mode, pos: pos.clone() });
+            if key == s.build_key {
+                return;
+            }
+            s.build_key = key.clone();
+            if let Some((_, b)) = s.builds.get(&key).filter(|(t, _)| t.elapsed() < BUILD_TTL) {
+                let b = b.clone();
+                s.support_item = support_of(&b, &pos);
+                s.build = Some(Load::Ok(b));
+                return;
+            }
+            s.build = Some(Load::Loading);
+            s.support_item = None;
         }
-        self.build_key = key;
-        self.state().build = Some(Load::Loading);
-        self.ctx.request_repaint();
-        let result = self.store.build(&c.alias, &pos, mode);
-        let support_item =
-            result.as_ref().ok().filter(|_| pos == "support").and_then(|b| self.gd.as_ref()?.support_item(b));
-        self.build = result.as_ref().ok().cloned();
-        let mut s = self.state();
-        s.support_item = support_item;
-        s.build = Some(match result {
-            Ok(b) => Load::Ok(b),
-            Err(e) => Load::Err(e),
-        });
+        // OP.GG puede tardar: en otro hilo, y solo se guarda si sigue siendo la build pedida.
+        let (opgg, alias) = (self.store.opgg.clone(), c.alias.clone());
+        background(
+            &self.shared,
+            &self.ctx,
+            move || opgg.build(&alias, &pos, mode).map(|b| (support_of(&b, &pos), b)),
+            move |s, r| {
+                if s.build_key != key {
+                    return;
+                }
+                s.build = Some(match r {
+                    Load::Ok((support, b)) => {
+                        s.builds.insert(key, (Instant::now(), b.clone()));
+                        s.support_item = support;
+                        Load::Ok(b)
+                    }
+                    Load::Err(e) => Load::Err(e),
+                    Load::Loading => Load::Loading,
+                });
+            },
+        );
     }
 
     /// Riot ID de un jugador: de los campos del propio objeto o, si faltan, por su puuid.
@@ -424,10 +527,9 @@ impl Worker {
     fn set_players(&mut self, players: Vec<Player>) {
         let region = {
             let mut s = self.state();
-            if s.players == players {
-                return;
+            if s.players != players {
+                s.players = players.clone();
             }
-            s.players = players.clone();
             s.region.clone()
         };
         for p in players {
@@ -467,28 +569,48 @@ impl Worker {
                 self.state().import_msg = Some(msg);
             }
             Cmd::Search { name, tag, region } => {
-                self.state().search = Some(Load::Loading);
+                let seq = {
+                    let mut s = self.state();
+                    s.search_seq += 1;
+                    s.search = Some(Load::Loading);
+                    s.search_seq
+                };
                 background(
                     &self.shared,
                     &self.ctx,
                     move || profile_view(&opgg, &name, &tag, &region),
-                    |s, r| s.search = Some(r),
+                    move |s, r| {
+                        if s.search_seq == seq {
+                            s.search = Some(r);
+                        }
+                    },
                 );
             }
             Cmd::LoadOwn => {
                 let cfg = Config::load();
                 let Some((name, tag)) = cfg.own_riot_id.rsplit_once('#').map(|(a, b)| (a.to_string(), b.to_string()))
                 else {
-                    self.state().own = None;
+                    let mut s = self.state();
+                    s.own_seq += 1;
+                    s.own = None;
                     return;
                 };
                 let region = if cfg.own_region.is_empty() { self.state().region.clone() } else { cfg.own_region };
-                self.state().own = Some(Load::Loading);
+                let seq = {
+                    let mut s = self.state();
+                    s.own_seq += 1;
+                    s.own = Some(Load::Loading);
+                    s.own_seq
+                };
                 background(
                     &self.shared,
                     &self.ctx,
                     move || profile_view(&opgg, &name, &tag, &region),
-                    |s, r| s.own = Some(r),
+                    move |s, r| {
+                        if s.own_seq == seq {
+                            s.own = Some(r);
+                        }
+                    },
                 );
             }
             Cmd::MatchDetail { id, created_at, region } => {
@@ -500,7 +622,7 @@ impl Worker {
                 background(
                     &self.shared,
                     &self.ctx,
-                    move || opgg.game_detail(&region, &game_id, &created_at),
+                    move || opgg.game_detail(&region, &game_id, &created_at).map(Arc::new),
                     move |s, r| {
                         s.details.insert(id, r);
                     },
@@ -511,7 +633,11 @@ impl Worker {
 
     /// Importación manual desde la ventana (todo o solo hechizos).
     fn import(&mut self, spells_only: bool) -> (bool, String) {
-        let (Some(lcu), Some(gd), Some(b)) = (self.lcu.as_ref(), self.gd.as_ref(), self.build.as_ref()) else {
+        let build = match &self.state().build {
+            Some(Load::Ok(b)) => Some(b.clone()),
+            _ => None,
+        };
+        let (Some(lcu), Some(gd), Some(b)) = (self.lcu.as_ref(), self.gd.as_ref(), build.as_ref()) else {
             return (false, t("No hay build cargada").into());
         };
         let Some(c) = self.state().champ.clone() else { return (false, t("No hay campeón").into()) };
