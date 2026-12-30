@@ -176,5 +176,16 @@
  "{}% ({}V {}D)": "{}%({}胜 {}负)",
  "{}% · {}V {}D": "{}% · {}胜 {}负",
  "{}º objeto": "第{}件装备",
- "Últimas partidas": "最近对局"
+ "Últimas partidas": "最近对局",
+ "Bloquea un campeón primero.": "请先锁定英雄。",
+ "Bronze Planner se ha desinstalado.": "Bronze Planner 已卸载。",
+ "Build reimportada": "出装已重新导入",
+ "Buscar actualizaciones": "检查更新",
+ "El cliente de LoL no está abierto.": "英雄联盟客户端未打开。",
+ "Este modo de juego no está soportado.": "不支持此游戏模式。",
+ "No estás en la selección de campeón.": "你不在英雄选择阶段。",
+ "No se pudo importar la build de {}": "无法导入 {} 的出装",
+ "No se pudo reimportar": "重新导入失败",
+ "Reimportar build": "重新导入出装",
+ "v{} descargada y verificada. Se instalará cuando no estés jugando.": "v{} 已下载并验证，将在你不玩游戏时安装。"
 }

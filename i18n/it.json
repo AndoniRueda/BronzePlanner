@@ -176,5 +176,16 @@
  "{}% ({}V {}D)": "{}% ({}V {}S)",
  "{}% · {}V {}D": "{}% · {}V {}S",
  "{}º objeto": "{}º oggetto",
- "Últimas partidas": "Ultime partite"
+ "Últimas partidas": "Ultime partite",
+ "Bloquea un campeón primero.": "Blocca prima un campione.",
+ "Bronze Planner se ha desinstalado.": "Bronze Planner è stato disinstallato.",
+ "Build reimportada": "Build reimportata",
+ "Buscar actualizaciones": "Cerca aggiornamenti",
+ "El cliente de LoL no está abierto.": "Il client di LoL non è aperto.",
+ "Este modo de juego no está soportado.": "Questa modalità di gioco non è supportata.",
+ "No estás en la selección de campeón.": "Non sei nella selezione dei campioni.",
+ "No se pudo importar la build de {}": "Impossibile importare la build di {}",
+ "No se pudo reimportar": "Impossibile reimportare",
+ "Reimportar build": "Reimporta build",
+ "v{} descargada y verificada. Se instalará cuando no estés jugando.": "v{} scaricata e verificata. Verrà installata quando non stai giocando."
 }

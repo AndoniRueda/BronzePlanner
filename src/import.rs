@@ -84,15 +84,7 @@ impl Store {
                 }
             }
         }
-        // El nombre viene en el idioma del cliente; OP.GG usa el inglés. El alias interno coincide
-        // con el nombre inglés salvo en estos casos.
-        let english = match alias {
-            "MonkeyKing" => "Wukong",
-            "Nunu" => "Nunu & Willump",
-            "Renata" => "Renata Glasc",
-            _ => alias,
-        };
-        let keys = [normalize(alias), normalize(english), normalize(name)];
+        let keys = [normalize(alias), normalize(english_name(alias)), normalize(name)];
         self.lane_meta
             .as_ref()
             .and_then(|(_, m)| {
@@ -118,6 +110,17 @@ impl Store {
             "utility" => "support".into(),
             _ => self.main_position(&champ.alias, &champ.name),
         }
+    }
+}
+
+/// Nombre inglés (el que usa OP.GG en sus listas) a partir del alias interno del campeón. El
+/// nombre del cliente viene en su idioma; el alias coincide con el inglés salvo en estos casos.
+pub fn english_name(alias: &str) -> &str {
+    match alias {
+        "MonkeyKing" => "Wukong",
+        "Nunu" => "Nunu & Willump",
+        "Renata" => "Renata Glasc",
+        _ => alias,
     }
 }
 

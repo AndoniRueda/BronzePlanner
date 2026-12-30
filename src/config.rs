@@ -30,6 +30,12 @@ pub struct Config {
     pub auto_update: bool,
     /// Aceptar sola la partida encontrada (desactivado por defecto).
     pub auto_accept: bool,
+    /// Zoom de la ventana (Ctrl + / Ctrl -), 1.0 = normal.
+    pub ui_zoom: f32,
+    /// Con TAB: diferencia de oro total entre equipos (mismas reglas que la de cada jugador).
+    pub team_gold: bool,
+    /// En el overlay de CS: CS objetivo en el próximo hito (10, 15, 20... min) según el rango.
+    pub cs_goal: bool,
     /// Idioma de la interfaz: "auto" (el de Windows) o un código de `i18n::Lang` ("en", "fr"...).
     pub language: String,
     /// Última región conocida (EUW, NA...), para buscar perfiles con el cliente cerrado.
@@ -55,6 +61,9 @@ impl Default for Config {
             cs_refresh_days: 7,
             auto_update: true,
             auto_accept: false,
+            ui_zoom: 1.0,
+            team_gold: true,
+            cs_goal: true,
             language: "auto".into(),
             region: "EUW".into(),
             own_riot_id: String::new(),

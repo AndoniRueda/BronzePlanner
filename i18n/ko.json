@@ -176,5 +176,16 @@
  "{}% ({}V {}D)": "{}% ({}승 {}패)",
  "{}% · {}V {}D": "{}% · {}승 {}패",
  "{}º objeto": "{}번째 아이템",
- "Últimas partidas": "최근 게임"
+ "Últimas partidas": "최근 게임",
+ "Bloquea un campeón primero.": "먼저 챔피언을 확정하세요.",
+ "Bronze Planner se ha desinstalado.": "Bronze Planner가 제거되었습니다.",
+ "Build reimportada": "빌드를 다시 가져왔습니다",
+ "Buscar actualizaciones": "업데이트 확인",
+ "El cliente de LoL no está abierto.": "LoL 클라이언트가 열려 있지 않습니다.",
+ "Este modo de juego no está soportado.": "지원하지 않는 게임 모드입니다.",
+ "No estás en la selección de campeón.": "챔피언 선택 중이 아닙니다.",
+ "No se pudo importar la build de {}": "{} 빌드를 가져오지 못했습니다",
+ "No se pudo reimportar": "다시 가져오지 못했습니다",
+ "Reimportar build": "빌드 다시 가져오기",
+ "v{} descargada y verificada. Se instalará cuando no estés jugando.": "v{}를 다운로드하고 확인했습니다. 게임 중이 아닐 때 설치됩니다."
 }

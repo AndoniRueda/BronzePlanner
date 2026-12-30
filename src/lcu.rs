@@ -27,6 +27,29 @@ pub fn install_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_INSTALL))
 }
 
+/// Modo de ventana del juego según sus ajustes: 0 = pantalla completa, 1 = ventana, 2 = sin bordes.
+/// En pantalla completa exclusiva los overlays no se ven. None si no se encuentran los ajustes.
+pub fn game_window_mode() -> Option<u8> {
+    let dir = install_dir().join("Config");
+    let from_json = std::fs::read_to_string(dir.join("PersistedSettings.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| {
+            v["files"].as_array()?.iter().find_map(|f| {
+                f["sections"].as_array()?.iter().filter(|s| s["name"] == "General").find_map(|s| {
+                    s["settings"].as_array()?.iter().find(|x| x["name"] == "WindowMode")?["value"].as_str()?.parse().ok()
+                })
+            })
+        });
+    from_json.or_else(|| {
+        std::fs::read_to_string(dir.join("game.cfg"))
+            .ok()?
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("WindowMode="))
+            .and_then(|v| v.trim().parse().ok())
+    })
+}
+
 /// Lee el lockfile (`LeagueClient:pid:puerto:contraseña:https`) si el cliente está abierto.
 /// Si el cliente se cerró mal, el lockfile se queda en disco: entonces nadie escucha en el puerto
 /// y se trata como cerrado (si no, se reintentaría sin fin y nunca se instalarían actualizaciones).
