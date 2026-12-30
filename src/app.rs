@@ -1,7 +1,8 @@
 //! Proceso de fondo: reacciona a la selección de campeón e importa automáticamente.
 
 use crate::config::Config;
-use crate::import::{self, GameData, MyPick, Store};
+use crate::i18n::t;
+use crate::import::{self, GameData, MyPick, Parts, Store};
 use crate::lcu::Lcu;
 use crate::log;
 use serde_json::Value;
@@ -20,6 +21,10 @@ pub struct Session<'a> {
     mode: Option<Option<&'static str>>,
     applied: Option<String>,
     failed: Option<(String, Instant)>,
+    /// Partes ya importadas para la clave actual (al fallar una, solo se reintenta esa).
+    done: (String, Parts),
+    /// Clave de la que ya se avisó del fallo (un aviso por selección y campeón).
+    notified: Option<String>,
 }
 
 impl<'a> Session<'a> {
@@ -41,7 +46,7 @@ impl<'a> Session<'a> {
                 cfg.save();
             }
         }
-        Ok(Self { lcu, store, gd, mode: None, applied: None, failed: None })
+        Ok(Self { lcu, store, gd, mode: None, applied: None, failed: None, done: Default::default(), notified: None })
     }
 
     pub fn run(&mut self) -> Result<(), String> {
@@ -63,6 +68,8 @@ impl<'a> Session<'a> {
                 self.mode = None;
                 self.applied = None;
                 self.failed = None;
+                self.done = Default::default();
+                self.notified = None;
             } else {
                 self.on_session(&ev["data"]);
             }
@@ -78,7 +85,8 @@ impl<'a> Session<'a> {
                 let (name, m) = import::detect_mode(&self.lcu);
                 log!("Selección de campeón: modo {name} -> {}", m.unwrap_or("no soportado"));
                 self.mode = Some(m);
-                if Config::load().auto_open {
+                // Solo si hay algo que mostrar: en modos no soportados la ventana estaría vacía.
+                if m.is_some() && Config::load().auto_open {
                     crate::win::open_ui();
                 }
                 m
@@ -109,24 +117,63 @@ impl<'a> Session<'a> {
             log!("Campeón desconocido: {}", pick.locked);
             return;
         };
+        if self.done.0 != key {
+            self.done = (key.clone(), Parts::default());
+        }
+        let cfg = Config::load();
+        let want = Parts::from_cfg(&cfg).minus(self.done.1);
         let pos = self.store.position(&c, &pick.assigned, mode);
         let t0 = Instant::now();
-        let cfg = Config::load();
-        let result = self
-            .store
-            .build(&c.alias, &pos, mode)
-            .inspect(|b| crate::overlay::set_plan(&c.alias, b.skill_order.clone(), &pos))
-            .and_then(|b| import::import(&self.lcu, &self.gd, &b, pick.locked, &pos, mode, &cfg));
-        match result {
-            Ok(()) => {
-                log!("Importado {} {pos} ({mode}) en {} ms", c.name, t0.elapsed().as_millis());
-                self.applied = Some(key);
-                self.failed = None;
+        let errors = match self.store.build(&c.alias, &pos, mode) {
+            Ok(b) => {
+                crate::overlay::set_plan(&c.alias, b.skill_order.clone(), &pos);
+                let (done, errors) =
+                    import::import_parts(&self.lcu, &self.gd, &b, pick.locked, &pos, mode, cfg.flash_on_f, want);
+                self.done.1 = self.done.1.union(done);
+                errors
             }
-            Err(e) => {
-                log!("Fallo importando {} {pos} ({mode}): {e}", c.name);
-                self.failed = Some((key, Instant::now()));
+            Err(e) => vec![e],
+        };
+        if errors.is_empty() {
+            log!("Importado {} {pos} ({mode}) en {} ms", c.name, t0.elapsed().as_millis());
+            self.applied = Some(key);
+            self.failed = None;
+        } else {
+            let e = errors.join("; ");
+            log!("Fallo importando {} {pos} ({mode}): {e}", c.name);
+            if self.notified.as_deref() != Some(key.as_str()) {
+                crate::win::notify(&crate::i18n::tf("No se pudo importar la build de {}", &[&c.name]), &e, true);
+                self.notified = Some(key.clone());
             }
+            self.failed = Some((key, Instant::now()));
         }
+    }
+}
+
+/// "Reimportar build" del menú de la bandeja: vuelve a importar la build del campeón bloqueado,
+/// con una conexión propia (no depende del bucle de eventos). Avisa del resultado.
+pub fn reimport() {
+    let result = (|| -> Result<String, String> {
+        let (port, pw) = crate::lcu::read_lockfile().ok_or(t("El cliente de LoL no está abierto."))?;
+        let lcu = Lcu::new(port, &pw)?;
+        let session = lcu.get("/lol-champ-select/v1/session").map_err(|_| t("No estás en la selección de campeón."))?;
+        let pick = import::my_pick(&session).ok_or(t("No estás en la selección de campeón."))?;
+        if pick.locked == 0 {
+            return Err(t("Bloquea un campeón primero.").into());
+        }
+        let mode = import::detect_mode(&lcu).1.ok_or(t("Este modo de juego no está soportado."))?;
+        let gd = GameData::load(&lcu)?;
+        let c = gd.champs.get(&pick.locked).cloned().ok_or("?")?;
+        let mut store = Store::new()?;
+        let pos = store.position(&c, &pick.assigned, mode);
+        let b = store.build(&c.alias, &pos, mode)?;
+        crate::overlay::set_plan(&c.alias, b.skill_order.clone(), &pos);
+        import::import(&lcu, &gd, &b, pick.locked, &pos, mode, &Config::load())?;
+        log!("Reimportado desde la bandeja: {} {pos} ({mode})", c.name);
+        Ok(c.name)
+    })();
+    match result {
+        Ok(name) => crate::win::notify(t("Build reimportada"), &name, false),
+        Err(e) => crate::win::notify(t("No se pudo reimportar"), &e, true),
     }
 }

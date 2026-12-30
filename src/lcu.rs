@@ -28,13 +28,18 @@ pub fn install_dir() -> PathBuf {
 }
 
 /// Lee el lockfile (`LeagueClient:pid:puerto:contraseña:https`) si el cliente está abierto.
+/// Si el cliente se cerró mal, el lockfile se queda en disco: entonces nadie escucha en el puerto
+/// y se trata como cerrado (si no, se reintentaría sin fin y nunca se instalarían actualizaciones).
 pub fn read_lockfile() -> Option<(u16, String)> {
     let txt = std::fs::read_to_string(install_dir().join("lockfile")).ok()?;
     let parts: Vec<&str> = txt.trim().split(':').collect();
     if parts.len() < 5 {
         return None;
     }
-    Some((parts[2].parse().ok()?, parts[3].to_string()))
+    let port: u16 = parts[2].parse().ok()?;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    Some((port, parts[3].to_string()))
 }
 
 /// TLS para 127.0.0.1: el cliente y el juego usan certificados autofirmados de Riot.

@@ -52,6 +52,14 @@ fn main() {
         Some("sign") if args.len() == 3 => {
             let version = args[1].trim_start_matches('v');
             let exe = std::fs::read(&args[2]).expect("no se puede leer el exe");
+            // El exe lleva su versión en el user agent: si no coincide, la release se reinstalaría
+            // en bucle en todos los equipos (se vería siempre "más nueva" que la que corre).
+            let marker = format!("BronzePlanner/{version}");
+            let m = marker.as_bytes();
+            let found = exe
+                .windows(m.len() + 1)
+                .any(|w| &w[..m.len()] == m && !(w[m.len()].is_ascii_digit() || w[m.len()] == b'.'));
+            assert!(found, "el exe no es la versión {version} (no contiene \"{marker}\"): no se firma");
             let sha = hex(&Sha256::digest(&exe));
             let msg = format!("bronzePlanner {version} {sha}");
             let sig = load_key().sign(msg.as_bytes());

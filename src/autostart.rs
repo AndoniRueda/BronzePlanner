@@ -30,7 +30,7 @@ pub fn install() -> Result<(), String> {
     let src = std::env::current_exe().map_err(|e| e.to_string())?;
     let dst = installed_exe();
     std::fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
-    if src != dst {
+    if !is_installed_copy() {
         // Tras matar la instancia anterior el exe puede tardar un instante en liberarse.
         let mut last = String::new();
         for _ in 0..10 {

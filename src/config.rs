@@ -74,10 +74,15 @@ impl Config {
         cfg
     }
 
+    /// Escribe en un fichero aparte y lo renombra encima: el otro proceso nunca lee un fichero a
+    /// medio escribir (y un corte de luz no lo deja vacío).
     pub fn save(&self) {
         let _ = std::fs::create_dir_all(crate::log::data_dir());
         if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path(), s);
+            let tmp = path().with_extension("json.tmp");
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, path());
+            }
         }
     }
 }

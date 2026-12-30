@@ -54,12 +54,18 @@ fn main() {
         }
         // Arrancado por la versión anterior tras actualizarse: esperar a que libere el mutex.
         "updated" => {
-            for _ in 0..50 {
-                if win::claim_daemon() {
-                    daemon();
-                    break;
+            let claimed = (0..50).any(|_| {
+                let ok = win::claim_daemon();
+                if !ok {
+                    std::thread::sleep(Duration::from_millis(200));
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                ok
+            });
+            if claimed {
+                daemon();
+            } else {
+                log::init();
+                log!("La versión nueva no pudo arrancar: la anterior no liberó el proceso de fondo");
             }
             Ok(())
         }

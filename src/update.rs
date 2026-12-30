@@ -39,6 +39,9 @@ pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 struct Pending {
     version: String,
     sig: String,
+    /// Pedida a mano ("Buscar ahora"): se instala aunque la actualización automática esté desactivada.
+    #[serde(default)]
+    manual: bool,
 }
 
 /// Última actualización instalada (la ventana lo muestra una vez).
@@ -117,6 +120,24 @@ fn download(agent: &ureq::Agent, url: &str, max: u64) -> Result<Vec<u8>, String>
 
 /// Busca la última versión y, si es más nueva, la descarga y verifica (queda pendiente de instalar).
 pub fn check_and_download() -> Result<Check, String> {
+    download_latest(true)
+}
+
+/// "Buscar actualizaciones" del menú de la bandeja: como "Buscar ahora", con un aviso del resultado.
+pub fn check_from_tray() {
+    use crate::i18n::{t, tf};
+    match check_and_download() {
+        Ok(Check::UpToDate(v)) => crate::win::notify("Bronze Planner", &tf("Tienes la última versión (v{}).", &[&v]), false),
+        Ok(Check::Ready(v)) => crate::win::notify(
+            "Bronze Planner",
+            &tf("v{} descargada y verificada. Se instalará cuando no estés jugando.", &[&v]),
+            false,
+        ),
+        Err(e) => crate::win::notify(t("Buscar actualizaciones"), &tf("No se pudo comprobar: {}", &[&e]), true),
+    }
+}
+
+fn download_latest(manual: bool) -> Result<Check, String> {
     let agent = agent()?;
     let rel: Value = agent
         .get(LATEST_API)
@@ -156,7 +177,7 @@ pub fn check_and_download() -> Result<Check, String> {
     let tmp = data_dir().join("update.exe.part");
     std::fs::write(&tmp, &exe).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, pending_exe()).map_err(|e| e.to_string())?;
-    let p = Pending { version: version.clone(), sig };
+    let p = Pending { version: version.clone(), sig, manual };
     std::fs::write(pending_json(), serde_json::to_string(&p).unwrap_or_default()).map_err(|e| e.to_string())?;
     crate::log!("Actualización v{version} descargada y verificada");
     Ok(Check::Ready(version))
@@ -195,8 +216,16 @@ fn safe_now() -> bool {
 /// Si lo hace, arranca la nueva y termina este proceso.
 pub fn apply_if_ready() {
     let Some(p) = pending() else { return };
-    if !is_newer(&p.version) || !crate::autostart::is_installed_copy() {
+    // Una copia que no es la instalada (p. ej. `console` desde Descargas) no toca nada.
+    if !crate::autostart::is_installed_copy() {
+        return;
+    }
+    if !is_newer(&p.version) {
         discard_pending();
+        return;
+    }
+    // Con la actualización automática desactivada solo se instala lo pedido a mano.
+    if !p.manual && !crate::config::Config::load().auto_update {
         return;
     }
     if !safe_now() {
@@ -220,7 +249,6 @@ pub fn apply_if_ready() {
         let _ = std::fs::rename(&old, &installed);
         return;
     }
-    let _ = std::fs::remove_file(pending_json());
     let u = Updated { from: CURRENT.into(), to: p.version.clone() };
     let _ = std::fs::write(updated_json(), serde_json::to_string(&u).unwrap_or_default());
     crate::log!("Actualizado de v{CURRENT} a v{}: reiniciando", p.version);
@@ -236,6 +264,7 @@ pub fn apply_if_ready() {
         .spawn();
     match started {
         Ok(_) => {
+            let _ = std::fs::remove_file(pending_json());
             crate::win::remove_tray();
             std::process::exit(0);
         }
@@ -264,10 +293,10 @@ pub fn background() {
         let due = last_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(24 * 3600));
         if due && crate::config::Config::load().auto_update && crate::autostart::is_installed_copy() {
             last_check = Some(std::time::Instant::now());
-            match check_and_download() {
-                Ok(Check::UpToDate(_)) => {}
-                Ok(Check::Ready(_)) => {}
-                Err(e) => crate::log!("Buscando actualizaciones: {e}"),
+            if let Err(e) = download_latest(false) {
+                crate::log!("Buscando actualizaciones: {e}");
+                // Sin red al arrancar (Wi-Fi, VPN): volver a intentarlo en una hora, no en 24.
+                last_check = std::time::Instant::now().checked_sub(Duration::from_secs(23 * 3600));
             }
         }
         apply_if_ready();

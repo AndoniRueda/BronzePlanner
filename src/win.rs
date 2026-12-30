@@ -3,12 +3,15 @@
 
 use std::os::windows::process::CommandExt;
 use std::ptr::null;
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -23,11 +26,20 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 /// Crea un mutex con nombre; devuelve false si ya existía (otra instancia en marcha).
-/// El handle se deja abierto a propósito durante toda la vida del proceso.
+/// Si es nuestro, el handle se deja abierto a propósito durante toda la vida del proceso. Si ya
+/// existía hay que cerrarlo: si no, este mismo proceso lo mantendría vivo y no podría quedárselo
+/// cuando la otra instancia termine (pasa al arrancar tras una actualización).
 fn claim(name: &str) -> bool {
     let n = wide(name);
     let h = unsafe { CreateMutexW(null(), 0, n.as_ptr()) };
-    !h.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
+    if h.is_null() {
+        return false;
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { CloseHandle(h) };
+        return false;
+    }
+    true
 }
 
 pub fn claim_daemon() -> bool {
@@ -195,6 +207,12 @@ pub fn client_rect() -> Option<([f32; 4], f32)> {
 const WM_TRAY: u32 = WM_APP + 1;
 const ID_OPEN: usize = 1;
 const ID_QUIT: usize = 2;
+const ID_REIMPORT: usize = 3;
+const ID_UPDATE: usize = 4;
+const ID_VERSION: usize = 5;
+/// Mensaje que Windows difunde cuando se vuelve a crear la barra de tareas (Explorer reiniciado).
+static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static TRAY_ICON: std::sync::atomic::AtomicPtr<core::ffi::c_void> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// Pone el icono en la bandeja y atiende sus mensajes. Bloquea el hilo actual.
 pub fn run_tray() {
@@ -208,8 +226,12 @@ pub fn run_tray() {
             ..std::mem::zeroed()
         };
         RegisterClassW(&wc);
+        // Ventana normal pero nunca visible (no de solo mensajes): solo así recibe el aviso
+        // "TaskbarCreated" para volver a poner el icono si Explorer se reinicia.
+        let taskbar = wide("TaskbarCreated");
+        TASKBAR_CREATED.store(RegisterWindowMessageW(taskbar.as_ptr()), std::sync::atomic::Ordering::SeqCst);
         let hwnd = CreateWindowExW(
-            0,
+            WS_EX_TOOLWINDOW,
             class.as_ptr(),
             class.as_ptr(),
             0,
@@ -217,7 +239,7 @@ pub fn run_tray() {
             0,
             0,
             0,
-            HWND_MESSAGE,
+            std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
             null(),
@@ -227,21 +249,58 @@ pub fn run_tray() {
             return;
         }
         TRAY_HWND.store(hwnd as _, std::sync::atomic::Ordering::SeqCst);
-        let mut nid = notify_data(hwnd);
-        // Icono 1 incrustado en el exe (assets/logo.ico, ver build.rs).
-        nid.hIcon = LoadImageW(hinst, 1 as _, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED) as HICON;
-        if nid.hIcon.is_null() {
-            nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
+        // Icono 1 incrustado en el exe (assets/logo.ico, ver build.rs), al tamaño pequeño del
+        // sistema para que no se vea borroso.
+        let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        let mut icon = LoadImageW(hinst, 1 as _, IMAGE_ICON, cx, cy, LR_SHARED) as HICON;
+        if icon.is_null() {
+            icon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
         }
-        let tip = wide("Bronze Planner");
-        nid.szTip[..tip.len()].copy_from_slice(&tip);
-        Shell_NotifyIconW(NIM_ADD, &nid);
+        TRAY_ICON.store(icon as _, std::sync::atomic::Ordering::SeqCst);
+        add_tray_icon(hwnd);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+/// Añade el icono a la bandeja (al arrancar y cada vez que Explorer se reinicia).
+unsafe fn add_tray_icon(hwnd: HWND) {
+    let mut nid = notify_data(hwnd);
+    nid.hIcon = TRAY_ICON.load(std::sync::atomic::Ordering::SeqCst) as HICON;
+    let tip = wide("Bronze Planner");
+    nid.szTip[..tip.len()].copy_from_slice(&tip);
+    // Al iniciar sesión la bandeja puede no estar lista todavía: reintentar unos segundos.
+    for _ in 0..10 {
+        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    crate::log!("No se pudo añadir el icono a la bandeja");
+}
+
+/// Aviso discreto de Windows junto al icono de la bandeja (no roba el foco).
+pub fn notify(title: &str, text: &str, warning: bool) {
+    let hwnd = TRAY_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let mut nid = notify_data(hwnd);
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+        let copy = |dst: &mut [u16], s: &str| {
+            let w: Vec<u16> = s.encode_utf16().take(dst.len() - 1).collect();
+            dst[..w.len()].copy_from_slice(&w);
+            dst[w.len()] = 0;
+        };
+        copy(&mut nid.szInfoTitle, title);
+        copy(&mut nid.szInfo, text);
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
@@ -256,15 +315,28 @@ unsafe fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
 }
 
 unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar = TASKBAR_CREATED.load(std::sync::atomic::Ordering::SeqCst);
+    if taskbar != 0 && msg == taskbar {
+        add_tray_icon(hwnd);
+        return 0;
+    }
     if msg == WM_TRAY {
         match lparam as u32 {
             WM_LBUTTONUP | WM_LBUTTONDBLCLK => open_ui(),
             WM_RBUTTONUP => {
                 let menu = CreatePopupMenu();
                 crate::config::Config::load(); // aplica el idioma elegido en la ventana
+                let version = wide(&format!("Bronze Planner v{}", env!("CARGO_PKG_VERSION")));
                 let open = wide(crate::i18n::t("Abrir Bronze Planner"));
+                let reimport = wide(crate::i18n::t("Reimportar build"));
+                let update = wide(crate::i18n::t("Buscar actualizaciones"));
                 let quit = wide(crate::i18n::t("Salir"));
+                AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_VERSION, version.as_ptr());
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 AppendMenuW(menu, MF_STRING, ID_OPEN, open.as_ptr());
+                AppendMenuW(menu, MF_STRING, ID_REIMPORT, reimport.as_ptr());
+                AppendMenuW(menu, MF_STRING, ID_UPDATE, update.as_ptr());
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 AppendMenuW(menu, MF_STRING, ID_QUIT, quit.as_ptr());
                 let mut p = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut p);
@@ -274,6 +346,12 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 DestroyMenu(menu);
                 match cmd as usize {
                     ID_OPEN => open_ui(),
+                    ID_REIMPORT => {
+                        std::thread::spawn(crate::app::reimport);
+                    }
+                    ID_UPDATE => {
+                        std::thread::spawn(crate::update::check_from_tray);
+                    }
                     ID_QUIT => {
                         let nid = notify_data(hwnd);
                         Shell_NotifyIconW(NIM_DELETE, &nid);

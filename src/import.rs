@@ -14,6 +14,8 @@ pub const PREFIX: &str = "BP ";
 /// Objetos por bloque de 4º/5º/6º objeto: principal + 2 alternativas.
 const ITEMS_PER_SLOT: usize = 3;
 const CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
+/// Tras un fallo de OP.GG no se vuelve a pedir lo mismo hasta pasado este tiempo.
+const FAIL_TTL: Duration = Duration::from_secs(60);
 pub const FLASH: i64 = 4;
 pub const POSITIONS: [&str; 5] = ["top", "jungle", "mid", "adc", "support"];
 
@@ -24,12 +26,21 @@ type LaneMeta = Vec<(String, String, f64)>;
 pub struct Store {
     pub opgg: OpGg,
     builds: HashMap<String, (Instant, Build)>,
+    /// Builds que fallaron hace poco (con el error), para no repetir la petición en cada evento.
+    failed: HashMap<String, (Instant, String)>,
     lane_meta: Option<(Instant, LaneMeta)>,
+    lane_meta_failed: Option<Instant>,
 }
 
 impl Store {
     pub fn new() -> Result<Self, String> {
-        Ok(Self { opgg: OpGg::new()?, builds: HashMap::new(), lane_meta: None })
+        Ok(Self {
+            opgg: OpGg::new()?,
+            builds: HashMap::new(),
+            failed: HashMap::new(),
+            lane_meta: None,
+            lane_meta_failed: None,
+        })
     }
 
     pub fn build(&mut self, alias: &str, pos: &str, mode: &str) -> Result<Build, String> {
@@ -39,21 +50,49 @@ impl Store {
                 return Ok(b.clone());
             }
         }
-        let b = self.opgg.build(alias, pos, mode)?;
-        self.builds.insert(key, (Instant::now(), b.clone()));
-        Ok(b)
+        if let Some((t, e)) = self.failed.get(&key) {
+            if t.elapsed() < FAIL_TTL {
+                return Err(e.clone());
+            }
+        }
+        match self.opgg.build(alias, pos, mode) {
+            Ok(b) => {
+                self.failed.remove(&key);
+                self.builds.insert(key, (Instant::now(), b.clone()));
+                Ok(b)
+            }
+            Err(e) => {
+                self.failed.insert(key, (Instant::now(), e.clone()));
+                Err(e)
+            }
+        }
     }
 
     /// Posición más habitual del campeón según OP.GG (para partidas a ciegas).
     pub fn main_position(&mut self, alias: &str, name: &str) -> String {
         let fresh = matches!(&self.lane_meta, Some((t, _)) if t.elapsed() < CACHE_TTL);
-        if !fresh {
+        let failed_recently = self.lane_meta_failed.is_some_and(|t| t.elapsed() < FAIL_TTL);
+        if !fresh && !failed_recently {
             match self.opgg.lane_meta() {
-                Ok(m) => self.lane_meta = Some((Instant::now(), m)),
-                Err(e) => log!("No se pudo obtener la meta de posiciones: {e}"),
+                Ok(m) => {
+                    self.lane_meta = Some((Instant::now(), m));
+                    self.lane_meta_failed = None;
+                }
+                Err(e) => {
+                    log!("No se pudo obtener la meta de posiciones: {e}");
+                    self.lane_meta_failed = Some(Instant::now());
+                }
             }
         }
-        let keys = [normalize(alias), normalize(name)];
+        // El nombre viene en el idioma del cliente; OP.GG usa el inglés. El alias interno coincide
+        // con el nombre inglés salvo en estos casos.
+        let english = match alias {
+            "MonkeyKing" => "Wukong",
+            "Nunu" => "Nunu & Willump",
+            "Renata" => "Renata Glasc",
+            _ => alias,
+        };
+        let keys = [normalize(alias), normalize(english), normalize(name)];
         self.lane_meta
             .as_ref()
             .and_then(|(_, m)| {
@@ -135,7 +174,8 @@ impl GameData {
 
 /// Modo de juego de la sala actual: (nombre del cliente, modo OP.GG o None si no hay datos).
 pub fn detect_mode(lcu: &Lcu) -> (String, Option<&'static str>) {
-    let gf = lcu.get("/lol-gameflow/v1/session").unwrap_or(Value::Null);
+    // Sin respuesta no se sabe el modo: no importar nada antes que una build de otro modo.
+    let Ok(gf) = lcu.get("/lol-gameflow/v1/session") else { return ("?".into(), None) };
     let game_mode = gf["gameData"]["queue"]["gameMode"].as_str().unwrap_or("CLASSIC").to_string();
     let mode = match game_mode.as_str() {
         "CLASSIC" => Some("ranked"),
@@ -174,12 +214,39 @@ pub fn my_pick(session: &Value) -> Option<MyPick> {
         .flat_map(|turn| turn.as_array().into_iter().flatten())
         .find(|a| a["actorCellId"] == me && a["type"] == "pick");
     let (locked, hover) = match pick {
-        Some(a) if a["completed"].as_bool() == Some(true) => (a["championId"].as_i64().unwrap_or(0), 0),
+        // Tras un intercambio de campeón, myTeam tiene el nuevo y la acción conserva el original.
+        Some(a) if a["completed"].as_bool() == Some(true) => {
+            let swapped = member["championId"].as_i64().filter(|id| *id > 0);
+            (swapped.or(a["championId"].as_i64()).unwrap_or(0), 0)
+        }
         Some(a) => (0, a["championId"].as_i64().unwrap_or(0)),
         None => (member["championId"].as_i64().unwrap_or(0), 0),
     };
     let hover = if hover > 0 { hover } else { member["championPickIntent"].as_i64().unwrap_or(0) };
     Some(MyPick { locked, hover, assigned: member["assignedPosition"].as_str().unwrap_or("").to_string() })
+}
+
+/// Partes de una importación.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Parts {
+    pub runes: bool,
+    pub items: bool,
+    pub spells: bool,
+}
+
+impl Parts {
+    pub fn from_cfg(cfg: &Config) -> Self {
+        Self { runes: cfg.import_runes, items: cfg.import_items, spells: cfg.import_spells }
+    }
+
+    /// Las de `self` que no estén en `done`.
+    pub fn minus(self, done: Parts) -> Parts {
+        Parts { runes: self.runes && !done.runes, items: self.items && !done.items, spells: self.spells && !done.spells }
+    }
+
+    pub fn union(self, o: Parts) -> Parts {
+        Parts { runes: self.runes || o.runes, items: self.items || o.items, spells: self.spells || o.spells }
+    }
 }
 
 /// Importa al cliente lo que esté activado en la configuración.
@@ -192,30 +259,51 @@ pub fn import(
     mode: &str,
     cfg: &Config,
 ) -> Result<(), String> {
-    let name = gd.champs.get(&champ_id).map(|c| c.name.as_str()).unwrap_or("?");
-    let title = if mode == "ranked" { format!("{PREFIX}{name} {pos}") } else { format!("{PREFIX}{name} {mode}") };
-    let mut errors = Vec::new();
-    if cfg.import_runes {
-        if let Err(e) = apply_runes(lcu, b, &title) {
-            errors.push(crate::i18n::tf("runas: {}", &[&e]));
-        }
-    }
-    if cfg.import_items {
-        let support = if pos == "support" { gd.support_item(b) } else { None };
-        if let Err(e) = apply_items(lcu, gd.summoner_id, b, &title, champ_id, mode, support) {
-            errors.push(crate::i18n::tf("objetos: {}", &[&e]));
-        }
-    }
-    if cfg.import_spells {
-        if let Err(e) = apply_spells(lcu, &b.spells, cfg.flash_on_f) {
-            errors.push(crate::i18n::tf("hechizos: {}", &[&e]));
-        }
-    }
+    let (_, errors) = import_parts(lcu, gd, b, champ_id, pos, mode, cfg.flash_on_f, Parts::from_cfg(cfg));
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors.join("; "))
     }
+}
+
+/// Importa solo las partes pedidas. Devuelve las que se aplicaron y los errores de las demás,
+/// para poder reintentar solo lo que falló sin pisar lo que el usuario cambie mientras tanto.
+#[allow(clippy::too_many_arguments)]
+pub fn import_parts(
+    lcu: &Lcu,
+    gd: &GameData,
+    b: &Build,
+    champ_id: i64,
+    pos: &str,
+    mode: &str,
+    flash_on_f: bool,
+    want: Parts,
+) -> (Parts, Vec<String>) {
+    let name = gd.champs.get(&champ_id).map(|c| c.name.as_str()).unwrap_or("?");
+    let title = if mode == "ranked" { format!("{PREFIX}{name} {pos}") } else { format!("{PREFIX}{name} {mode}") };
+    let mut done = Parts::default();
+    let mut errors = Vec::new();
+    if want.runes {
+        match apply_runes(lcu, b, &title) {
+            Ok(()) => done.runes = true,
+            Err(e) => errors.push(crate::i18n::tf("runas: {}", &[&e])),
+        }
+    }
+    if want.items {
+        let support = if pos == "support" { gd.support_item(b) } else { None };
+        match apply_items(lcu, gd.summoner_id, b, &title, champ_id, mode, support) {
+            Ok(()) => done.items = true,
+            Err(e) => errors.push(crate::i18n::tf("objetos: {}", &[&e])),
+        }
+    }
+    if want.spells {
+        match apply_spells(lcu, &b.spells, flash_on_f) {
+            Ok(()) => done.spells = true,
+            Err(e) => errors.push(crate::i18n::tf("hechizos: {}", &[&e])),
+        }
+    }
+    (done, errors)
 }
 
 fn apply_runes(lcu: &Lcu, b: &Build, title: &str) -> Result<(), String> {
@@ -238,7 +326,16 @@ fn apply_runes(lcu: &Lcu, b: &Build, title: &str) -> Result<(), String> {
     match lcu.request("POST", "/lol-perks/v1/pages", Some(&body)) {
         Ok(_) => Ok(()),
         Err(first) => {
-            // Sin huecos libres: reemplazar la página seleccionada (igual que U.GG/Porofessor).
+            // Solo si de verdad no quedan huecos se reemplaza la página seleccionada (como U.GG o
+            // Porofessor). Con cualquier otro error (p. ej. una runa que ya no existe) no se toca nada.
+            let editable = pages
+                .iter()
+                .filter(|p| p["isDeletable"] == true && !p["name"].as_str().is_some_and(|n| n.starts_with(PREFIX)))
+                .count() as i64;
+            let owned = lcu.get("/lol-perks/v1/inventory").ok().and_then(|i| i["ownedPageCount"].as_i64());
+            if owned.is_none_or(|owned| editable < owned) {
+                return Err(first);
+            }
             let current = pages.iter().find(|p| {
                 p["current"] == true
                     && p["isDeletable"] == true
@@ -264,8 +361,9 @@ fn apply_items(
 ) -> Result<(), String> {
     let path = format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets");
     let mut sets = lcu.get(&path)?;
+    // Se reescribe el documento entero: con una respuesta inesperada se perderían los sets del usuario.
     if !sets.is_object() {
-        sets = json!({});
+        return Err("respuesta inesperada del cliente al leer los sets de objetos".into());
     }
     let mut list: Vec<Value> = sets["itemSets"].as_array().cloned().unwrap_or_default();
     // Solo se conserva un set propio: el del campeón actual. Los del usuario no se tocan.
@@ -287,7 +385,11 @@ fn apply_items(
         "startedFrom": "blank",
         "uid": format!("{:08x}-b0b0-4000-8000-{:012x}", champ_id, now & 0xffff_ffff_ffff),
         "associatedChampions": [champ_id],
-        "associatedMaps": [if mode == "aram" { 12 } else { 11 }],
+        "associatedMaps": [match mode {
+            "aram" => 12,
+            "nexus_blitz" => 21,
+            _ => 11,
+        }],
         "preferredItemSlots": [],
         "blocks": blocks,
     }));
@@ -407,6 +509,48 @@ mod tests {
         crate::i18n::set("es");
         let o: Vec<String> = "E Q W Q Q R Q E Q E R E E W W".split(' ').map(String::from).collect();
         assert_eq!(skill_hint(&o), "Max Q>E>W · Inicio E-Q-W");
+    }
+
+    fn session(actions: Value, member_champ: i64, intent: i64) -> Value {
+        json!({
+            "localPlayerCellId": 2,
+            "myTeam": [
+                {"cellId": 1, "championId": 99, "assignedPosition": "top"},
+                {"cellId": 2, "championId": member_champ, "championPickIntent": intent, "assignedPosition": "jungle"}
+            ],
+            "actions": actions
+        })
+    }
+
+    #[test]
+    fn pick_hover_locked_and_swap() {
+        // Hover: acción sin completar.
+        let s = session(json!([[{"actorCellId": 2, "type": "pick", "championId": 103, "completed": false}]]), 0, 0);
+        let p = my_pick(&s).unwrap();
+        assert_eq!((p.locked, p.hover, p.assigned.as_str()), (0, 103, "jungle"));
+        // Bloqueado.
+        let s = session(json!([[{"actorCellId": 2, "type": "pick", "championId": 103, "completed": true}]]), 103, 0);
+        assert_eq!(my_pick(&s).unwrap().locked, 103);
+        // Intercambio: la acción conserva Ahri (103) y myTeam tiene Lee Sin (64).
+        let s = session(json!([[{"actorCellId": 2, "type": "pick", "championId": 103, "completed": true}]]), 64, 0);
+        assert_eq!(my_pick(&s).unwrap().locked, 64);
+        // Sin acciones (ARAM): el campeón asignado.
+        let s = session(json!([]), 22, 0);
+        assert_eq!(my_pick(&s).unwrap().locked, 22);
+        // Intención de pick sin hover.
+        let s = session(json!([[{"actorCellId": 2, "type": "pick", "championId": 0, "completed": false}]]), 0, 157);
+        assert_eq!(my_pick(&s).unwrap().hover, 157);
+        // Sin mi celda: nada.
+        assert!(my_pick(&json!({"localPlayerCellId": 7, "myTeam": []})).is_none());
+    }
+
+    #[test]
+    fn parts_arithmetic() {
+        let all = Parts { runes: true, items: true, spells: true };
+        let done = Parts { runes: true, items: false, spells: true };
+        assert_eq!(all.minus(done), Parts { runes: false, items: true, spells: false });
+        assert_eq!(all.minus(all), Parts::default());
+        assert_eq!(done.union(Parts { items: true, ..Default::default() }), all);
     }
 
     #[test]
