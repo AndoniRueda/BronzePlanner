@@ -253,6 +253,8 @@ struct App {
     /// Fuentes de Windows para nombres en coreano / japonés / chino, cargadas solo si hacen falta.
     fonts: egui::FontDefinitions,
     fonts_loaded: HashSet<&'static str>,
+    /// Se ha abierto el selector de idioma: hacen falta las fuentes de 简体中文 y 한국어.
+    language_menu_opened: bool,
     /// Resultado de "Buscar ahora" (actualizaciones) y aviso de versión recién instalada.
     update_status: Arc<std::sync::Mutex<String>>,
     updated_notice: Option<String>,
@@ -283,15 +285,16 @@ impl App {
                 texts.extend(d.teams.iter().flat_map(|t| t.players.iter().flat_map(|p| [p.game_name.as_str(), p.tag_line.as_str()])));
             }
         }
-        // La fuente que necesita el idioma de la interfaz, aunque no haya nombres que la pidan.
-        let for_lang = match crate::i18n::current() {
-            Lang::Ko => "malgun.ttf",
-            Lang::Zh => "msyh.ttc",
-            _ => "",
+        // Las que necesita el idioma de la interfaz (o el selector de idioma abierto, que muestra
+        // los nombres de todos), aunque no haya nombres de jugadores que las pidan.
+        let forced = |file: &str| match file {
+            "malgun.ttf" => self.language_menu_opened || crate::i18n::current() == Lang::Ko,
+            "msyh.ttc" => self.language_menu_opened || crate::i18n::current() == Lang::Zh,
+            _ => false,
         };
         let mut changed = false;
         for (file, needs) in FALLBACK_FONTS {
-            if self.fonts_loaded.contains(file) || (file != for_lang && !texts.iter().any(|t| t.chars().any(needs))) {
+            if self.fonts_loaded.contains(file) || (!forced(file) && !texts.iter().any(|t| t.chars().any(needs))) {
                 continue;
             }
             self.fonts_loaded.insert(file);
@@ -350,6 +353,7 @@ impl App {
             detail_cols: Vec::new(),
             fonts: egui::FontDefinitions::default(),
             fonts_loaded: HashSet::new(),
+            language_menu_opened: false,
             update_status: Default::default(),
             updated_notice: crate::update::take_updated().map(|u| tf("Actualizado a la v{} (tenías la v{}).", &[&u.to, &u.from])),
         }
@@ -781,12 +785,16 @@ impl App {
                 Some(l) => l.native().to_string(),
                 None => tf("Automático ({})", &[&crate::i18n::system().native()]),
             };
-            egui::ComboBox::from_id_salt("language").selected_text(name(&self.cfg.language)).width(200.0).show_ui(ui, |ui| {
+            let menu = egui::ComboBox::from_id_salt("language").selected_text(name(&self.cfg.language)).width(200.0).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.cfg.language, "auto".to_string(), name("auto"));
                 for l in Lang::ALL {
                     ui.selectable_value(&mut self.cfg.language, l.code().to_string(), l.native());
                 }
             });
+            if menu.inner.is_some() && !self.language_menu_opened {
+                self.language_menu_opened = true;
+                ui.ctx().request_repaint();
+            }
             if self.cfg.language != before.language {
                 crate::i18n::set(&self.cfg.language);
             }
