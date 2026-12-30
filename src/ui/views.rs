@@ -29,7 +29,7 @@ fn is_apex(t: &str) -> bool {
 }
 
 /// "Oro 2" / "Maestro".
-fn tier_long(tier: &str, div: i64) -> (String, Color32) {
+pub(super) fn tier_long(tier: &str, div: i64) -> (String, Color32) {
     let (name, _, color) = tier_es(tier);
     if is_apex(tier) || div == 0 {
         (name.to_string(), color)
@@ -62,7 +62,7 @@ fn rank_text(ui: &mut egui::Ui, r: Option<&Rank>) {
     }
 }
 
-fn wr_color(wr: f64) -> Color32 {
+pub(super) fn wr_color(wr: f64) -> Color32 {
     if wr >= 50.0 {
         WIN
     } else {
@@ -119,7 +119,7 @@ fn separators() -> (char, char) {
 }
 
 /// 24043 -> "24.043" (o "24,043" / "24 043" según el idioma).
-fn thousands(n: i64) -> String {
+pub(super) fn thousands(n: i64) -> String {
     thousands_with(n, separators().0)
 }
 
@@ -140,7 +140,7 @@ fn thousands_with(n: i64, sep: char) -> String {
 }
 
 /// Número con `places` decimales y la coma o el punto del idioma.
-fn decimal(x: f64, places: usize) -> String {
+pub(super) fn decimal(x: f64, places: usize) -> String {
     decimal_with(x, places, separators().1)
 }
 
@@ -227,6 +227,7 @@ impl App {
     // ------------------------------------------------------------------ Partida
 
     pub(super) fn game_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        self.eog_card(ui, s);
         if s.players.is_empty() {
             let msg = match s.phase.as_str() {
                 "ChampSelect" => {
@@ -303,7 +304,11 @@ impl App {
                             ui.set_width(150.0);
                             ui.vertical(|ui| {
                                 self.riot_id_link(ui, &p.game_name, &p.tag_line, own, &region);
-                                ui.label(RichText::new(format!("#{}", p.tag_line)).small().color(DIM));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(RichText::new(format!("#{}", p.tag_line)).small().color(DIM));
+                                    self.player_tags(ui, s, p, rank);
+                                });
                             });
                         });
                         let mut cols = vec![ui.cursor().left()];
@@ -327,7 +332,11 @@ impl App {
                         ui.label(RichText::new(t).color(c).strong());
                     } else {
                         ui.vertical(|ui| {
-                            self.riot_id_link(ui, &p.game_name, &p.tag_line, own, &region);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                self.riot_id_link(ui, &p.game_name, &p.tag_line, own, &region);
+                                self.player_tags(ui, s, p, rank);
+                            });
                             ui.horizontal(|ui| {
                                 self.rank_cell(ui, profile, 0.0);
                                 if let Some((_, _, play, win)) = champ {
@@ -378,10 +387,14 @@ impl App {
             super::empty_state(ui, t("Sin perfil propio"), t("Configura tu cuenta en Ajustes → Perfil propio."));
             ui.add_space(8.0);
             self.use_client_account(ui, s);
+            ui.add_space(8.0);
+            self.lp_card(ui);
             return;
         }
         if !super::riot_id_ok(&self.cfg.own_riot_id) {
             super::empty_state(ui, t("Sin perfil propio"), t("Escribe tu Riot ID completo (Nombre#TAG) en Ajustes."));
+            ui.add_space(8.0);
+            self.lp_card(ui);
             return;
         }
         ui.horizontal(|ui| {
@@ -398,6 +411,10 @@ impl App {
             // Una sola vez (no en cada frame mientras llega la respuesta).
             None if self.own_sent.is_none() => self.load_own(),
             None => {}
+        }
+        // Con el perfil cargado, el historial de LP va dentro de él (tras los campeones).
+        if !matches!(s.own, Some(Load::Ok(_))) {
+            self.lp_card(ui);
         }
     }
 
@@ -420,6 +437,10 @@ impl App {
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 170.0).max(120.0);
                 let edit = ui.add(egui::TextEdit::singleline(&mut self.search_text).hint_text(t("Nombre#TAG")).desired_width(w));
+                if self.focus_search {
+                    self.focus_search = false;
+                    edit.request_focus();
+                }
                 egui::ComboBox::from_id_salt("region").selected_text(&self.search_region).width(70.0).show_ui(ui, |ui| {
                     for r in REGIONS {
                         ui.selectable_value(&mut self.search_region, r.to_string(), r);
@@ -506,6 +527,9 @@ impl App {
             });
         }
 
+        if own {
+            self.lp_card(ui);
+        }
         if let Some(e) = &v.matches_error {
             ui.label(RichText::new(tf("No se pudo cargar el historial: {}", &[e])).size(12.0).color(LOSS));
         }
