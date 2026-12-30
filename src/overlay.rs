@@ -6,6 +6,8 @@
 //! - **Oro** (solo mientras se mantiene TAB): bajo el KDA de cada jugador en el marcador, su
 //!   diferencia de oro (valor de los objetos) frente a su rival de calle, y encima del marcador
 //!   la diferencia total entre los dos equipos.
+//! - **Siguiente objeto** (Grieta y ARAM): bajo el CS/min, icono del siguiente objeto del núcleo
+//!   de la build importada (primer objeto, botas y resto) que aún no se tiene, y "1/3".
 //! - **Ctrl+Mayús+O** oculta o muestra todos los overlays hasta la siguiente partida.
 //!
 //! Datos: API oficial del juego (`127.0.0.1:2999/liveclientdata`). No lee memoria ni se inyecta.
@@ -15,6 +17,7 @@
 use crate::benchmark;
 use crate::config::Config;
 use crate::import::skill_priority;
+use crate::opgg::Build;
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -46,24 +49,42 @@ const LCU_RETRY: (Duration, Duration) = (Duration::from_secs(2), Duration::from_
 /// Ciclo del temporizador sin ventana del juego (no hay nada que mostrar).
 const IDLE_MS: u32 = 1000;
 
-/// Orden de subida y posición (OP.GG) del último campeón importado.
+/// Orden de subida, núcleo de objetos y posición (OP.GG) del último campeón importado.
 struct Plan {
     /// Campeón (alias interno, p. ej. "MonkeyKing") al que corresponde el plan.
     champion: String,
     order: Vec<String>,
     position: String,
+    /// Núcleo de objetos de la build, en orden de compra, y botas.
+    core: Vec<i64>,
+    boots: Option<i64>,
 }
 
-static PLAN: Mutex<Plan> = Mutex::new(Plan { champion: String::new(), order: Vec::new(), position: String::new() });
+static PLAN: Mutex<Plan> = Mutex::new(Plan {
+    champion: String::new(),
+    order: Vec::new(),
+    position: String::new(),
+    core: Vec::new(),
+    boots: None,
+});
 
-pub fn set_plan(champion: &str, order: Vec<String>, position: &str) {
+pub fn set_plan(champion: &str, build: &Build, position: &str) {
+    let boots = build.boots.first().copied();
     // Se guarda en disco para que sobreviva a un reinicio de la app en mitad de la partida.
-    let json = serde_json::json!({ "champion": champion, "order": order, "position": position });
+    let json = serde_json::json!({
+        "champion": champion,
+        "order": build.skill_order,
+        "position": position,
+        "core": build.core,
+        "boots": boots,
+    });
     let _ = std::fs::write(crate::log::data_dir().join("plan.json"), json.to_string());
     if let Ok(mut p) = PLAN.lock() {
         p.champion = champion.to_string();
-        p.order = order;
+        p.order = build.skill_order.clone();
         p.position = position.to_string();
+        p.core = build.core.clone();
+        p.boots = boots;
     }
 }
 
@@ -136,7 +157,7 @@ fn ensure_plan(id: &Identity) {
             _ => "mid".to_string(),
         };
         match store.build(&alias, &pos, mode, &crate::config::Config::load().build_tier) {
-            Ok(b) => set_plan(&alias, b.skill_order, &pos),
+            Ok(b) => set_plan(&alias, &b, &pos),
             Err(e) => crate::log!("No se pudo obtener el orden de habilidades: {e}"),
         }
     });
@@ -154,7 +175,42 @@ fn load_plan() {
         p.champion = v["champion"].as_str().unwrap_or_default().to_string();
         p.order = v["order"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
         p.position = v["position"].as_str().unwrap_or_default().to_string();
+        p.core = v["core"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        p.boots = v["boots"].as_i64();
     }
+}
+
+// ------------------------------------------------------------------- lógica del siguiente objeto
+
+/// Objetos a resaltar, por orden: el primero del núcleo, las botas (menos prioritarias que el
+/// primer objeto) y el resto del núcleo. Sin repetidos.
+fn item_sequence(core: &[i64], boots: Option<i64>) -> Vec<i64> {
+    let mut seq = Vec::new();
+    let candidates = core.iter().take(1).copied().chain(boots).chain(core.iter().skip(1).copied());
+    for id in candidates.filter(|&id| id > 0) {
+        if !seq.contains(&id) {
+            seq.push(id);
+        }
+    }
+    seq
+}
+
+/// Siguiente objeto de la secuencia que el jugador aún no tiene, con los que ya tiene y el total.
+/// Un objeto cuenta si su id está en el inventario (un componente no es el objeto). None si ya
+/// los tiene todos o no hay secuencia.
+fn next_item(seq: &[i64], inventory: &[i64]) -> Option<(i64, usize, usize)> {
+    let owned = seq.iter().filter(|id| inventory.contains(id)).count();
+    let next = seq.iter().copied().find(|id| !inventory.contains(id))?;
+    Some((next, owned, seq.len()))
+}
+
+/// Ids de los objetos del jugador `me` en la lista de jugadores de la API.
+fn inventory_of(players: &Value, me: &str) -> Option<Vec<i64>> {
+    let p = players
+        .as_array()?
+        .iter()
+        .find(|p| p["riotId"].as_str() == Some(me) || p["summonerName"].as_str() == Some(me))?;
+    Some(p["items"].as_array().into_iter().flatten().filter_map(|it| it["itemID"].as_i64()).collect())
 }
 
 // ------------------------------------------------------------------------- lógica de habilidades
@@ -365,17 +421,50 @@ fn kilo(v: i64) -> String {
     }
 }
 
-/// Precio total de cada objeto (del cliente de LoL, que está abierto durante la partida).
-fn load_prices() -> Option<HashMap<i64, i64>> {
+/// Precio total y ruta del icono de cada objeto (del cliente de LoL, que está abierto durante la
+/// partida).
+fn load_items() -> Option<(HashMap<i64, i64>, HashMap<i64, String>)> {
     let (port, pw) = crate::lcu::read_lockfile()?;
     let lcu = crate::lcu::Lcu::new(port, &pw).ok()?;
     let items = lcu.get("/lol-game-data/assets/v1/items.json").ok()?;
-    let map: HashMap<i64, i64> = items
-        .as_array()?
+    let list = items.as_array()?;
+    let map: HashMap<i64, i64> =
+        list.iter().filter_map(|i| Some((i["id"].as_i64()?, i["priceTotal"].as_i64()?))).collect();
+    let icons: HashMap<i64, String> = list
         .iter()
-        .filter_map(|i| Some((i["id"].as_i64()?, i["priceTotal"].as_i64()?)))
+        .filter_map(|i| Some((i["id"].as_i64()?, i["iconPath"].as_str().filter(|p| !p.is_empty())?.to_string())))
         .collect();
-    (!map.is_empty()).then_some(map)
+    (!map.is_empty()).then_some((map, icons))
+}
+
+/// Icono de un objeto ya decodificado: BGRA de arriba abajo, con la transparencia ya mezclada
+/// sobre el fondo del overlay (se pinta opaco, como el resto de la ventana).
+struct Icon {
+    w: i32,
+    h: i32,
+    bgra: Vec<u8>,
+}
+
+/// Descarga (del cliente) y decodifica el icono de un objeto. Una vez por objeto y partida.
+fn load_icon(path: &str) -> Option<Icon> {
+    if !path.starts_with("/lol-game-data/assets/") || path.contains("..") {
+        return None;
+    }
+    let (port, pw) = crate::lcu::read_lockfile()?;
+    let lcu = crate::lcu::Lcu::new(port, &pw).ok()?;
+    let bytes = lcu.get_bytes(path).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    if w == 0 || h == 0 || w > 512 || h > 512 {
+        return None;
+    }
+    let mix = |v: u8, bg: u8, a: u8| ((v as u32 * a as u32 + bg as u32 * (255 - a as u32)) / 255) as u8;
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    for p in img.pixels() {
+        let [r, g, b, a] = p.0;
+        bgra.extend_from_slice(&[mix(b, BG.2, a), mix(g, BG.1, a), mix(r, BG.0, a), 0]);
+    }
+    Some(Icon { w, h, bgra })
 }
 
 /// Ficheros de ajustes del juego. `PersistedSettings.json` es el que el juego mantiene al día;
@@ -448,6 +537,10 @@ struct LcuData {
     tier: Option<usize>,
     /// El rango propio solo se pide si la referencia de CS está en automático.
     want_tier: bool,
+    /// Objetos cuyo icono hace falta (los del núcleo) e iconos ya decodificados que aún no ha
+    /// recogido el hilo de los overlays.
+    want_icons: Vec<i64>,
+    icons: Vec<(i64, Icon)>,
 }
 
 /// Lanza el hilo que rellena `LcuData`, con reintentos espaciados. Termina cuando acaba la
@@ -458,26 +551,57 @@ fn spawn_lcu_loader() -> Arc<Mutex<LcuData>> {
     std::thread::spawn(move || {
         let (mut wait, mut next) = (LCU_RETRY.0, Instant::now());
         let (mut have_prices, mut have_ranked) = (false, false);
+        // Rutas de los iconos (de items.json) y objetos ya resueltos (con icono o sin ruta).
+        let mut icon_paths: HashMap<i64, String> = HashMap::new();
+        let mut icons_done: Vec<i64> = Vec::new();
         while Arc::strong_count(&data) > 1 {
             std::thread::sleep(Duration::from_millis(500));
-            let want_tier = data.lock().is_ok_and(|d| d.want_tier && d.tier.is_none());
-            if Instant::now() < next || (have_prices && have_ranked && !want_tier) {
+            let (want_tier, want_icons) = data
+                .lock()
+                .map(|d| (d.want_tier && d.tier.is_none(), d.want_icons.clone()))
+                .unwrap_or_default();
+            let pending: Vec<i64> = want_icons.into_iter().filter(|id| !icons_done.contains(id)).collect();
+            if Instant::now() < next || (have_prices && have_ranked && !want_tier && pending.is_empty()) {
                 continue;
             }
             let ranked = if have_ranked { None } else { ranked_game() };
-            let prices = if have_prices { None } else { load_prices() };
+            let items = if have_prices { None } else { load_items() };
+            let prices = items.map(|(prices, paths)| {
+                icon_paths = paths;
+                prices
+            });
             let tier = if want_tier { own_tier() } else { None };
             have_ranked |= ranked.is_some();
             have_prices |= prices.is_some();
             let tier_ok = !want_tier || tier.is_some();
+            // Iconos del núcleo: hacen falta las rutas de items.json.
+            let mut icons = Vec::new();
+            let mut icons_ok = true;
+            if have_prices {
+                for id in pending {
+                    match icon_paths.get(&id).map(|p| load_icon(p)) {
+                        Some(Some(icon)) => icons.push((id, icon)),
+                        Some(None) => {
+                            icons_ok = false;
+                            continue;
+                        }
+                        // Sin ruta: no hay icono que pedir.
+                        None => {}
+                    }
+                    icons_done.push(id);
+                }
+            } else {
+                icons_ok = pending.is_empty();
+            }
             if let Ok(mut d) = data.lock() {
                 d.ranked = d.ranked.or(ranked);
                 d.tier = d.tier.or(tier);
                 if prices.is_some() {
                     d.prices = prices;
                 }
+                d.icons.extend(icons);
             }
-            if have_prices && have_ranked && tier_ok {
+            if have_prices && have_ranked && tier_ok && icons_ok {
                 wait = LCU_RETRY.0;
             } else {
                 next = Instant::now() + wait;
@@ -497,6 +621,20 @@ thread_local! {
     /// Etiquetas, diferencia entre equipos (desde el lado del jugador), escala y desplazamiento del
     /// marcador respecto a su posición por defecto (1080 p).
     static BOARD: Cell<BoardView> = const { Cell::new((None, None, 1.0, (0.0, 0.0))) };
+    /// Siguiente objeto del núcleo y escala.
+    static ITEM: Cell<(Option<ItemView>, f32)> = const { Cell::new((None, 1.0)) };
+    /// Iconos de objetos ya decodificados (los del núcleo de la partida en curso).
+    static ICONS: std::cell::RefCell<HashMap<i64, Icon>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Lo que pinta el overlay del siguiente objeto: id, objetos del núcleo que ya se tienen, total
+/// y si ya está su icono.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct ItemView {
+    id: i64,
+    owned: usize,
+    total: usize,
+    icon: bool,
 }
 
 /// Estado de la partida en curso (se reinicia cuando desaparece la ventana del juego).
@@ -541,11 +679,17 @@ struct GameState {
     mouse_was_down: bool,
     /// ¿Es una partida clasificatoria? (None: aún sin saber).
     ranked: Option<bool>,
+    /// Objetos del jugador (ids), leídos con el CS (cada `CS_EVERY`).
+    inventory: Option<Vec<i64>>,
+    /// Objetos del núcleo a resaltar (`item_sequence`), del plan del campeón que se juega.
+    item_seq: Vec<i64>,
 }
 
 impl GameState {
     fn new() -> GameState {
         let settings = settings_files();
+        // Iconos de la partida anterior: fuera (RAM mínima).
+        ICONS.with(|c| c.borrow_mut().clear());
         GameState {
             lcu: spawn_lcu_loader(),
             prices: None,
@@ -569,13 +713,23 @@ impl GameState {
             recheck_at: None,
             mouse_was_down: false,
             ranked: None,
+            inventory: None,
+            item_seq: Vec::new(),
         }
     }
 
     /// Recoge lo que haya cargado el hilo del cliente. Devuelve el rango propio si se conoce.
+    /// Pide los iconos de `item_seq`.
     fn sync_lcu(&mut self, want_tier: bool) -> Option<usize> {
         let Ok(mut d) = self.lcu.lock() else { return None };
         d.want_tier = want_tier;
+        if d.want_icons != self.item_seq {
+            d.want_icons = self.item_seq.clone();
+        }
+        if !d.icons.is_empty() {
+            let icons = std::mem::take(&mut d.icons);
+            ICONS.with(|c| c.borrow_mut().extend(icons));
+        }
         if self.prices.is_none() {
             self.prices = d.prices.take();
         }
@@ -602,6 +756,7 @@ struct Ticker {
     skill_hwnd: HWND,
     cs_hwnd: HWND,
     board_hwnd: HWND,
+    item_hwnd: HWND,
     /// Última vez que el juego tenía el foco.
     focused_at: Instant,
     started: Instant,
@@ -620,6 +775,10 @@ const CS_W: i32 = 250;
 const CS_H: i32 = 30;
 /// Alto extra de la línea del objetivo de CS.
 const CS_GOAL_H: i32 = 18;
+/// Overlay del siguiente objeto (1080 p): ancho, alto y lado del icono.
+const ITEM_W: i32 = 84;
+const ITEM_H: i32 = 40;
+const ITEM_ICON: i32 = 32;
 /// Color clave (transparente) de la capa del marcador.
 const KEY: u32 = 0x00FF_00FF;
 
@@ -733,7 +892,7 @@ pub fn debug() {
         Ok(a) => a,
         Err(e) => return println!("{e}"),
     };
-    let prices = load_prices();
+    let prices = load_items().map(|(p, _)| p);
     println!("precios: {}", prices.as_ref().map_or(0, |p| p.len()));
     match crate::lcu::live_get(&agent, "/liveclientdata/playerlist") {
         Ok(v) => {
@@ -765,7 +924,8 @@ pub fn run(demo: bool) {
         let skill_hwnd = create(hinst, "bronzePlannerSkills", Some(skill_proc), false);
         let cs_hwnd = create(hinst, "bronzePlannerCs", Some(cs_proc), false);
         let board_hwnd = create(hinst, "bronzePlannerBoard", Some(board_proc), true);
-        if skill_hwnd.is_null() || cs_hwnd.is_null() || board_hwnd.is_null() {
+        let item_hwnd = create(hinst, "bronzePlannerItem", Some(item_proc), false);
+        if skill_hwnd.is_null() || cs_hwnd.is_null() || board_hwnd.is_null() || item_hwnd.is_null() {
             crate::log!("No se pudieron crear las ventanas de los overlays");
             return;
         }
@@ -780,6 +940,7 @@ pub fn run(demo: bool) {
             skill_hwnd,
             cs_hwnd,
             board_hwnd,
+            item_hwnd,
             focused_at: Instant::now(),
             started: Instant::now(),
             idle: false,
@@ -835,6 +996,7 @@ impl Ticker {
         show_skill(self.skill_hwnd, None, [0; 4], 0.0);
         show_cs(self.cs_hwnd, None, [0; 4]);
         show_board(self.board_hwnd, None, None, [0; 4], (0.0, 0.0));
+        show_item(self.item_hwnd, None, None, [0; 4]);
     }
 
     unsafe fn tick(&mut self) {
@@ -952,12 +1114,24 @@ impl Ticker {
                 g.ident_try = Some(Instant::now());
                 g.ident = active.as_ref().and_then(|a| identify(&self.agent, a));
             }
-            if !g.plan_checked && self.cfg.skill_overlay {
+            // Solo en la Grieta y ARAM.
+            let want_item = self.cfg.next_item && matches!(g.map(), Some(11 | 12));
+            if !g.plan_checked && (self.cfg.skill_overlay || want_item) {
                 if let Some(id) = &g.ident {
                     g.plan_checked = true;
                     ensure_plan(id);
                 }
             }
+            // Núcleo del plan, solo si es del campeón que se juega (el plan puede llegar tarde).
+            g.item_seq = match (&g.ident, want_item) {
+                (Some(id), true) if !id.alias.is_empty() => PLAN
+                    .lock()
+                    .ok()
+                    .filter(|p| p.champion.eq_ignore_ascii_case(&id.alias))
+                    .map(|p| item_sequence(&p.core, p.boots))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
             // Escala del HUD cambiada desde las opciones del juego.
             let mtime = settings_mtime(&g.settings);
             if mtime != g.hud_mtime {
@@ -966,11 +1140,32 @@ impl Ticker {
             }
             if !self.cfg.cs_overlay {
                 g.cs = None;
-            } else if g.cs_at.is_none_or(|t| t.elapsed() >= CS_EVERY) {
+            }
+            if g.item_seq.is_empty() {
+                g.inventory = None;
+            }
+            // CS y objetos propios salen de la misma lista de jugadores (una petición cada `CS_EVERY`).
+            if (self.cfg.cs_overlay || !g.item_seq.is_empty()) && g.cs_at.is_none_or(|t| t.elapsed() >= CS_EVERY) {
                 g.cs_at = Some(Instant::now());
-                g.cs = read_cs(&self.agent, g, &self.cfg, own_tier);
+                let players = g
+                    .ident
+                    .is_some()
+                    .then(|| crate::lcu::live_get(&self.agent, "/liveclientdata/playerlist").ok())
+                    .flatten();
+                if self.cfg.cs_overlay {
+                    g.cs = players.as_ref().and_then(|p| read_cs(&self.agent, g, p, &self.cfg, own_tier));
+                }
+                if !g.item_seq.is_empty() {
+                    let me = g.ident.as_ref().map(|i| i.me.as_str()).unwrap_or_default();
+                    g.inventory = players.as_ref().and_then(|p| inventory_of(p, me));
+                }
             }
             show_cs(self.cs_hwnd, g.cs, area);
+            let item = g.inventory.as_ref().and_then(|inv| next_item(&g.item_seq, inv)).map(|(id, owned, total)| {
+                let icon = ICONS.with(|c| c.borrow().contains_key(&id));
+                ItemView { id, owned, total, icon }
+            });
+            show_item(self.item_hwnd, item, g.cs, area);
 
             let next = if self.cfg.skill_overlay {
                 let (order, plan_champ) = PLAN.lock().map(|p| (p.order.clone(), p.champion.clone())).unwrap_or_default();
@@ -990,7 +1185,10 @@ impl Ticker {
         show_skill(self.skill_hwnd, next_skill(&order, 6, [3, 1, 1, 0], Kit::Normal), area, hud_scale(&settings_files()));
         self.pulse();
         let goal = cs_goal(12.4, 6.8, 7.1);
-        show_cs(self.cs_hwnd, Some(CsView { per_min: 6.8, bench: Some((7.1, 5)), goal }), area);
+        let cs = Some(CsView { per_min: 6.8, bench: Some((7.1, 5)), goal });
+        show_cs(self.cs_hwnd, cs, area);
+        // Sin cliente no hay icono: se ve el hueco y el progreso.
+        show_item(self.item_hwnd, Some(ItemView { id: 3006, owned: 1, total: 4, icon: false }), cs, area);
         let b: Board = [
             [Some(1250), Some(-300), Some(0), Some(2400), Some(-850)],
             [Some(-1250), Some(300), Some(0), Some(-2400), Some(850)],
@@ -1002,11 +1200,10 @@ impl Ticker {
 
 /// CS/min del jugador y la referencia de su rango objetivo y rol (solo en la Grieta).
 /// `own`: rango propio (del cliente, en segundo plano), solo necesario con la referencia en automático.
-fn read_cs(agent: &ureq::Agent, g: &mut GameState, cfg: &Config, own: Option<usize>) -> Option<CsView> {
+/// `players`: lista de jugadores de la API, ya pedida en este ciclo.
+fn read_cs(agent: &ureq::Agent, g: &mut GameState, players: &Value, cfg: &Config, own: Option<usize>) -> Option<CsView> {
     let id = g.ident.as_ref()?;
-    let get = |p: &str| crate::lcu::live_get(agent, p).ok();
-    let players = get("/liveclientdata/playerlist")?;
-    let stats = get("/liveclientdata/gamestats")?;
+    let stats = crate::lcu::live_get(agent, "/liveclientdata/gamestats").ok()?;
     let me = players
         .as_array()?
         .iter()
@@ -1480,6 +1677,23 @@ unsafe fn show_cs(hwnd: HWND, cs: Option<CsView>, area: [i32; 4]) {
     place(hwnd, [x, y, w, h], sc(8, scale), changed);
 }
 
+/// Siguiente objeto del núcleo: justo debajo del CS/min (o en su sitio si no se ve), alineado a
+/// la derecha. `cs`: lo que muestra el overlay de CS (para saber su alto).
+unsafe fn show_item(hwnd: HWND, item: Option<ItemView>, cs: Option<CsView>, area: [i32; 4]) {
+    let Some(v) = item else {
+        hide(hwnd);
+        ITEM.with(|c| c.set((None, c.get().1)));
+        return;
+    };
+    let scale = scale_of(area);
+    let (w, h) = (sc(ITEM_W, scale), sc(ITEM_H, scale));
+    let x = area[0] + area[2] - w - sc(8, scale);
+    let below_cs = cs.map_or(0, |v| CS_H + if v.goal.is_some() { CS_GOAL_H } else { 0 } + 6);
+    let y = area[1] + sc(62 + below_cs, scale);
+    let changed = ITEM.with(|c| c.replace((Some(v), scale)) != (Some(v), scale));
+    place(hwnd, [x, y, w, h], sc(8, scale), changed);
+}
+
 /// Capa del marcador: cubre el juego (transparente salvo las etiquetas) mientras se pulsa TAB.
 /// `offset`: cuánto se ha arrastrado el marcador desde el centro (1080 p).
 /// `team`: diferencia de oro entre equipos, que se pinta centrada encima del marcador.
@@ -1574,6 +1788,10 @@ unsafe extern "system" fn cs_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     common_proc(hwnd, msg, wparam, lparam, c(BG), paint_cs)
 }
 
+unsafe extern "system" fn item_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    common_proc(hwnd, msg, wparam, lparam, c(BG), paint_item)
+}
+
 unsafe extern "system" fn board_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     common_proc(hwnd, msg, wparam, lparam, KEY, paint_board)
 }
@@ -1632,6 +1850,57 @@ unsafe fn paint_cs(hdc: HDC) {
         SelectObject(hdc, old);
         DeleteObject(f);
     }
+}
+
+/// Icono del siguiente objeto (con borde bronce) y "1/3": objetos del núcleo que ya se tienen.
+unsafe fn paint_item(hdc: HDC) {
+    let (Some(v), scale) = ITEM.with(|c| c.get()) else { return };
+    let s = |x: i32| sc(x, scale);
+    let (side, left, top) = (s(ITEM_ICON), s(6), (s(ITEM_H) - s(ITEM_ICON)) / 2);
+    // Borde bronce de 1 px alrededor del icono.
+    let frame = CreateSolidBrush(c(BRONZE));
+    let r = RECT { left: left - 1, top: top - 1, right: left + side + 1, bottom: top + side + 1 };
+    FillRect(hdc, &r, frame);
+    DeleteObject(frame);
+    let drawn = ICONS.with(|cache| {
+        let cache = cache.borrow();
+        let Some(icon) = cache.get(&v.id) else { return false };
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = icon.w;
+        info.bmiHeader.biHeight = -icon.h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        SetStretchBltMode(hdc, HALFTONE);
+        SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
+        StretchDIBits(
+            hdc,
+            left,
+            top,
+            side,
+            side,
+            0,
+            0,
+            icon.w,
+            icon.h,
+            icon.bgra.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        ) != 0
+    });
+    if !drawn {
+        // Icono aún sin cargar (o sin ruta): hueco oscuro.
+        let dark = CreateSolidBrush(rgb(8, 10, 14));
+        FillRect(hdc, &RECT { left, top, right: left + side, bottom: top + side }, dark);
+        DeleteObject(dark);
+    }
+    let f = font(s(17), true);
+    let old = SelectObject(hdc, f);
+    let tr = RECT { left: left + side + s(6), top: 0, right: s(ITEM_W) - s(4), bottom: s(ITEM_H) };
+    draw_text(hdc, &format!("{}/{}", v.owned, v.total), tr, TEXT, DT_CENTER);
+    SelectObject(hdc, old);
+    DeleteObject(f);
 }
 
 /// Una etiqueta por jugador bajo su KDA: moneda + "+1.2k" (azul) o "−850" (rojo).
@@ -1798,6 +2067,35 @@ mod tests {
         assert_eq!(team_diff(&b, true), Some((600 + 2200) - (450 + 1100)));
         assert_eq!(team_diff(&b, false), Some((450 + 1100) - (600 + 2200)));
         assert_eq!(kilo(team_diff(&b, false).unwrap()), "1.2k");
+    }
+
+    #[test]
+    fn next_core_item() {
+        // Núcleo 6655 → 3157 → 4645 y botas 3020: primer objeto, botas y el resto.
+        let seq = item_sequence(&[6655, 3157, 4645], Some(3020));
+        assert_eq!(seq, [6655, 3020, 3157, 4645]);
+        // Sin nada (o solo componentes y consumibles): el primer objeto del núcleo.
+        assert_eq!(next_item(&seq, &[]), Some((6655, 0, 4)));
+        assert_eq!(next_item(&seq, &[1056, 2003, 1001, 3340]), Some((6655, 0, 4)));
+        // Con el primero: las botas (las de nivel 1 no son las botas de la build).
+        assert_eq!(next_item(&seq, &[6655, 1001]), Some((3020, 1, 4)));
+        assert_eq!(next_item(&seq, &[6655, 3020]), Some((3157, 2, 4)));
+        // Desviado del orden: el primero que falte, con el progreso real.
+        assert_eq!(next_item(&seq, &[3157, 3020]), Some((6655, 2, 4)));
+        // Núcleo completo: nada que mostrar.
+        assert_eq!(next_item(&seq, &[4645, 3157, 3020, 6655, 3340]), None);
+        // Sin botas, sin núcleo, repetidos e ids inválidos.
+        assert_eq!(item_sequence(&[3078, 6610], None), [3078, 6610]);
+        assert_eq!(item_sequence(&[], Some(3047)), [3047]);
+        assert_eq!(item_sequence(&[3078, 3078, 0], Some(3078)), [3078]);
+        assert_eq!(next_item(&[], &[3078]), None);
+        // Inventario del jugador desde la lista de la API.
+        let players = json!([
+            {"riotId": "otro#1", "items": [{"itemID": 3006}]},
+            {"riotId": "yo#EUW", "items": [{"itemID": 6655, "count": 1}, {"itemID": 1001}]},
+        ]);
+        assert_eq!(inventory_of(&players, "yo#EUW"), Some(vec![6655, 1001]));
+        assert_eq!(inventory_of(&players, "nadie"), None);
     }
 
     #[test]

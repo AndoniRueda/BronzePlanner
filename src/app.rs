@@ -141,7 +141,7 @@ impl<'a> Session<'a> {
         let t0 = Instant::now();
         let errors = match self.store.build(&c.alias, &pos, mode, &cfg.build_tier) {
             Ok(b) => {
-                crate::overlay::set_plan(&c.alias, b.skill_order.clone(), &pos);
+                crate::overlay::set_plan(&c.alias, &b, &pos);
                 let (done, errors) =
                     import::import_parts(&self.lcu, &self.gd, &b, pick.locked, &pos, mode, cfg.flash_on_f, want);
                 self.done.1 = self.done.1.union(done);
@@ -182,7 +182,7 @@ pub fn reimport() {
         let mut store = Store::new()?;
         let pos = store.position(&c, &pick.assigned, mode);
         let b = store.build(&c.alias, &pos, mode, &Config::load().build_tier)?;
-        crate::overlay::set_plan(&c.alias, b.skill_order.clone(), &pos);
+        crate::overlay::set_plan(&c.alias, &b, &pos);
         import::import(&lcu, &gd, &b, pick.locked, &pos, mode, &Config::load())?;
         log!("Reimportado desde la bandeja: {} {pos} ({mode})", c.name);
         Ok(c.name)
