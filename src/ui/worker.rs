@@ -7,7 +7,7 @@ use crate::i18n::t;
 use crate::import::{self, GameData, Store};
 use crate::lcu::{self, Lcu};
 use super::logic::{self, Eog};
-use crate::opgg::{self, Build, GameDetail, Match, MetaChamp, OpGg, Profile};
+use crate::opgg::{self, Build, GameDetail, Match, Matchup, MetaChamp, OpGg, Profile};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -63,6 +63,15 @@ impl Player {
     }
 }
 
+/// Build contra un rival elegido en la selección, con el campeón que tiene ventaja en la línea
+/// ya traducido a id (0 si la línea está igualada o no se reconoce el nombre).
+#[derive(Clone)]
+pub struct MatchupView {
+    pub enemy: i64,
+    pub matchup: Load<Matchup>,
+    pub advantage: i64,
+}
+
 /// Perfil + historial, con la región de OP.GG (necesaria para pedir el detalle de partidas).
 #[derive(Clone)]
 pub struct ProfileView {
@@ -103,6 +112,10 @@ pub struct State {
     pub details: HashMap<String, Load<Arc<GameDetail>>>,
     /// Campeones elegidos por el equipo rival en la selección (los ids son públicos; los nombres no).
     pub enemy_champs: Vec<i64>,
+    /// Build contra un rival: la mostrada, su clave (campeón|posición|rival) y la caché.
+    pub matchup: Option<MatchupView>,
+    matchup_key: String,
+    matchups: HashMap<String, (Instant, Matchup, i64)>,
     /// Posición asignada en la selección (formato de OP.GG) o vacío.
     pub assigned: String,
     /// Maestría propia por campeón (una consulta por selección de campeón).
@@ -149,6 +162,10 @@ pub enum Cmd {
     MatchDetail { id: String, created_at: String, region: String },
     /// Tier list de una posición (top|jungle|mid|adc|support).
     LoadMeta(String),
+    /// Build contra un campeón del rival (id) en la posición actual.
+    LoadMatchup(i64),
+    /// Importar la build contra el rival mostrada.
+    ImportMatchup,
 }
 
 pub type Shared = Arc<Mutex<State>>;
@@ -430,6 +447,9 @@ impl Worker {
         s.import_msg = None;
         s.enemy_champs.clear();
         s.assigned.clear();
+        s.matchup = None;
+        s.matchup_key.clear();
+        s.matchups.clear();
     }
 
     /// Solo para capturas de pantalla (README): muestra la build de un campeón sin estar en la
@@ -440,12 +460,13 @@ impl Worker {
         let (Some(id), Some(alias), Some(pos)) = (it.next(), it.next(), it.next()) else { return };
         let Ok(id) = id.parse::<i64>() else { return };
         self.state().champ = Some(ChampView { id, locked: true, mode: "ranked", pos: pos.to_string() });
-        let key = format!("preview|{id}|{pos}");
+        let tier = Config::load().build_tier;
+        let key = format!("preview|{id}|{pos}|{tier}");
         if key == self.state().build_key {
             return;
         }
         self.state().build_key = key;
-        let result = self.store.build(alias, pos, "ranked", &Config::load().build_tier);
+        let result = self.store.build(alias, pos, "ranked", &tier);
         let support_item =
             result.as_ref().ok().filter(|_| pos == "support").and_then(|b| self.gd.as_ref()?.support_item(b));
         let mut s = self.state();
@@ -547,6 +568,11 @@ impl Worker {
                 s.import_msg = None;
             }
             s.champ = Some(ChampView { id: champ_id, locked: pick.locked > 0, mode, pos: pos.clone() });
+            // Otro campeón o posición: la build contra el rival mostrada ya no vale.
+            if !s.matchup_key.is_empty() && !s.matchup_key.starts_with(&format!("{champ_id}|{pos}|")) {
+                s.matchup = None;
+                s.matchup_key.clear();
+            }
             if key == s.build_key {
                 return;
             }
@@ -755,11 +781,37 @@ impl Worker {
                 self.champ_select();
             }
             Cmd::Import => {
-                let msg = self.import(false);
+                let build = match &self.state().build {
+                    Some(Load::Ok(b)) => Some(b.clone()),
+                    _ => None,
+                };
+                let msg = self.import(build, false);
                 self.state().import_msg = Some(msg);
             }
             Cmd::ApplySpells => {
-                let msg = self.import(true);
+                let build = match &self.state().build {
+                    Some(Load::Ok(b)) => Some(b.clone()),
+                    _ => None,
+                };
+                let msg = self.import(build, true);
+                self.state().import_msg = Some(msg);
+            }
+            Cmd::LoadMatchup(enemy) => self.load_matchup(enemy),
+            Cmd::ImportMatchup => {
+                let (build, enemy) = {
+                    let s = self.state();
+                    // Solo si sigue siendo la del campeón y la posición actuales.
+                    let current = s.champ.as_ref().is_some_and(|c| s.matchup_key.starts_with(&format!("{}|{}|", c.id, c.pos)));
+                    match &s.matchup {
+                        Some(MatchupView { enemy, matchup: Load::Ok(m), .. }) if current => (Some(m.build.clone()), *enemy),
+                        _ => (None, 0),
+                    }
+                };
+                let mut msg = self.import(build, false);
+                if msg.0 {
+                    let name = self.state().data.as_ref().map(|d| d.champ_name(enemy)).unwrap_or_default();
+                    msg.1 = crate::i18n::tf("Importado contra {}", &[&name]);
+                }
                 self.state().import_msg = Some(msg);
             }
             Cmd::Search { name, tag, region } => {
@@ -865,12 +917,53 @@ impl Worker {
         }
     }
 
-    /// Importación manual desde la ventana (todo o solo hechizos).
-    fn import(&mut self, spells_only: bool) -> (bool, String) {
-        let build = match &self.state().build {
-            Some(Load::Ok(b)) => Some(b.clone()),
-            _ => None,
-        };
+    /// Build contra `enemy` para el campeón y la posición actuales: de la caché o de OP.GG, en
+    /// otro hilo y solo se muestra si sigue siendo la pedida.
+    fn load_matchup(&mut self, enemy: i64) {
+        let Some(gd) = self.gd.as_ref() else { return };
+        let Some(c) = self.state().champ.clone() else { return };
+        let (Some(me), Some(them)) = (gd.champs.get(&c.id), gd.champs.get(&enemy)) else { return };
+        let (alias, opponent, pos) = (me.alias.clone(), them.alias.clone(), c.pos.clone());
+        let key = format!("{}|{}|{enemy}", c.id, c.pos);
+        {
+            let mut s = self.state();
+            if s.matchup_key == key && matches!(s.matchup, Some(MatchupView { matchup: Load::Loading | Load::Ok(_), .. })) {
+                return;
+            }
+            s.matchup_key = key.clone();
+            if let Some((_, m, advantage)) = s.matchups.get(&key).filter(|(t, ..)| t.elapsed() < BUILD_TTL) {
+                s.matchup = Some(MatchupView { enemy, matchup: Load::Ok(m.clone()), advantage: *advantage });
+                return;
+            }
+            s.matchup = Some(MatchupView { enemy, matchup: Load::Loading, advantage: 0 });
+        }
+        let opgg = self.store.opgg.clone();
+        background(
+            &self.shared,
+            &self.ctx,
+            move || opgg.matchup(&alias, &opponent, &pos),
+            move |s, r| {
+                if s.matchup_key != key {
+                    return;
+                }
+                let advantage = match &r {
+                    Load::Ok(m) => s
+                        .data
+                        .as_ref()
+                        .and_then(|d| logic::champ_id_by_name(d.aliases.iter().map(|(id, a)| (*id, a.as_str())), &m.lane_advantage))
+                        .unwrap_or(0),
+                    _ => 0,
+                };
+                if let Load::Ok(m) = &r {
+                    s.matchups.insert(key, (Instant::now(), m.clone(), advantage));
+                }
+                s.matchup = Some(MatchupView { enemy, matchup: r, advantage });
+            },
+        );
+    }
+
+    /// Importación manual desde la ventana (todo o solo hechizos) de `build`.
+    fn import(&mut self, build: Option<Build>, spells_only: bool) -> (bool, String) {
         let (Some(lcu), Some(gd), Some(b)) = (self.lcu.as_ref(), self.gd.as_ref(), build.as_ref()) else {
             return (false, t("No hay build cargada").into());
         };
