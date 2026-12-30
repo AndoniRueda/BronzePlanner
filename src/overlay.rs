@@ -4,7 +4,9 @@
 //!   del HUD de la habilidad que toca subir cuando hay un punto disponible. Orden de OP.GG del campeón importado al bloquear (`set_plan`).
 //! - **CS/min** (siempre en partida): arriba a la derecha, frente al rango de referencia.
 //! - **Oro** (solo mientras se mantiene TAB): bajo el KDA de cada jugador en el marcador, su
-//!   diferencia de oro (valor de los objetos) frente a su rival de calle.
+//!   diferencia de oro (valor de los objetos) frente a su rival de calle, y encima del marcador
+//!   la diferencia total entre los dos equipos.
+//! - **Ctrl+Mayús+O** oculta o muestra todos los overlays hasta la siguiente partida.
 //!
 //! Datos: API oficial del juego (`127.0.0.1:2999/liveclientdata`). No lee memoria ni se inyecta.
 //! Ventanas por capas, siempre encima, transparentes a los clics y que nunca toman el foco: solo se
@@ -24,7 +26,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, W
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_TAB};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_SHIFT, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const KEYS: [&str; 4] = ["Q", "W", "E", "R"];
@@ -74,6 +76,8 @@ struct Identity {
     name: String,
     /// Posición asignada (sin ella fuera de las colas con roles).
     position: Option<String>,
+    /// Lado del jugador ("ORDER" o "CHAOS").
+    team: String,
     map: Option<i64>,
     mode: &'static str,
 }
@@ -107,6 +111,7 @@ fn identify(agent: &ureq::Agent, active: &Value) -> Option<Identity> {
         alias: alias.unwrap_or_default().to_string(),
         name: me["championName"].as_str().unwrap_or_default().to_string(),
         position: me["position"].as_str().filter(|p| !p.is_empty() && *p != "NONE").map(String::from),
+        team: me["team"].as_str().unwrap_or_default().to_string(),
         map: stats["mapNumber"].as_i64(),
         mode,
     })
@@ -239,11 +244,43 @@ fn read_levels(active: &Value) -> Option<(u32, [u32; 4])> {
 struct CsView {
     per_min: f32,
     bench: Option<(f32, usize)>,
+    goal: Option<CsGoal>,
+}
+
+/// Siguiente hito de CS: minuto, CS que tendría el rango de referencia y si el ritmo actual llega.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct CsGoal {
+    minute: u32,
+    target: u32,
+    on_pace: bool,
+}
+
+const CS_MILESTONES: [u32; 7] = [10, 15, 20, 25, 30, 35, 40];
+
+/// Primer hito estrictamente posterior a `minutes` y el CS de referencia (`ref_cs` CS/min × hito).
+/// None pasado el último hito.
+fn cs_goal(minutes: f64, per_min: f32, ref_cs: f32) -> Option<CsGoal> {
+    let minute = CS_MILESTONES.into_iter().find(|&m| m as f64 > minutes)?;
+    let target = (ref_cs * minute as f32).round().max(0.0) as u32;
+    let on_pace = (per_min * minute as f32).round() >= target as f32;
+    Some(CsGoal { minute, target, on_pace })
+}
+
+/// Diferencia de oro entre equipos desde el lado del jugador: suma de las diferencias por fila del
+/// marcador (solo las parejas ya vistas, como las etiquetas; las de diferencia 0 no suman nada).
+/// None si no hay ninguna etiqueta. `mine_order`: el jugador está en el lado azul (ORDER).
+fn team_diff(b: &Board, mine_order: bool) -> Option<i64> {
+    let mut rows = b[0].iter().flatten().peekable();
+    rows.peek()?;
+    let order_sum: i64 = rows.sum();
+    Some(if mine_order { order_sum } else { -order_sum })
 }
 
 /// Diferencia de oro de cada fila del marcador (TAB) frente a su rival de calle:
 /// `[equipo azul (izquierda), equipo rojo (derecha)][fila]`, en el orden del marcador.
 type Board = [[Option<i64>; 5]; 2];
+/// Lo que pinta la capa del marcador: etiquetas, diferencia entre equipos, escala y desplazamiento.
+type BoardView = (Option<Board>, Option<i64>, f32, (f32, f32));
 
 /// Valor de los objetos de un jugador (lo que muestra el marcador; el oro sin gastar no se ve).
 fn item_value(p: &Value, prices: &HashMap<i64, i64>) -> i64 {
@@ -457,8 +494,9 @@ thread_local! {
     /// Habilidad resaltada, escala (alto del juego / 1080) y tamaño de la ventana.
     static SKILL: Cell<(Option<usize>, f32, (i32, i32))> = const { Cell::new((None, 1.0, (0, 0))) };
     static CS: Cell<(Option<CsView>, f32)> = const { Cell::new((None, 1.0)) };
-    /// Etiquetas, escala y desplazamiento del marcador respecto a su posición por defecto (1080 p).
-    static BOARD: Cell<(Option<Board>, f32, (f32, f32))> = const { Cell::new((None, 1.0, (0.0, 0.0))) };
+    /// Etiquetas, diferencia entre equipos (desde el lado del jugador), escala y desplazamiento del
+    /// marcador respecto a su posición por defecto (1080 p).
+    static BOARD: Cell<BoardView> = const { Cell::new((None, None, 1.0, (0.0, 0.0))) };
 }
 
 /// Estado de la partida en curso (se reinicia cuando desaparece la ventana del juego).
@@ -569,6 +607,9 @@ struct Ticker {
     started: Instant,
     /// Temporizador lento (sin ventana del juego).
     idle: bool,
+    /// Overlays ocultos con Ctrl+Mayús+O (hasta la siguiente partida) y estado anterior de la tecla.
+    hidden: bool,
+    hotkey_was_down: bool,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -577,6 +618,8 @@ fn wide(s: &str) -> Vec<u16> {
 
 const CS_W: i32 = 250;
 const CS_H: i32 = 30;
+/// Alto extra de la línea del objetivo de CS.
+const CS_GOAL_H: i32 = 18;
 /// Color clave (transparente) de la capa del marcador.
 const KEY: u32 = 0x00FF_00FF;
 
@@ -612,6 +655,13 @@ const RECHECK_DELAY: u32 = 4;
 const BOARD_BELOW: f32 = 9.0;
 const LABEL_W: f32 = 64.0;
 const LABEL_H: f32 = 15.0;
+/// Centro horizontal del marcador (1080 p, relativo al centro del juego): entre el retrato de la
+/// izquierda y el abalorio de la derecha.
+const BOARD_CENTER_X: f32 = (PORTRAIT_X[0] + PORTRAIT_X[1] + TRINKET_DX) / 2.0;
+/// Etiqueta de la diferencia entre equipos: parte superior respecto al KDA de la primera fila
+/// (por encima de la cabecera del marcador) y ancho.
+const TEAM_LABEL_DY: f32 = -95.0;
+const TEAM_LABEL_W: f32 = 78.0;
 /// Botones de subir habilidad del HUD (1080 p), medidos con escala de HUD 0 y 1 (interpolación
 /// lineal): separación entre botones, centro vertical desde el borde inferior y ancho/alto.
 /// El botón de la R queda casi centrado (`ARROW_R_X`); Q, W y E a su izquierda.
@@ -733,6 +783,8 @@ pub fn run(demo: bool) {
             focused_at: Instant::now(),
             started: Instant::now(),
             idle: false,
+            hidden: false,
+            hotkey_was_down: false,
         };
         SetTimer(skill_hwnd, 1, TICK_MS, None);
         let mut msg: MSG = std::mem::zeroed();
@@ -745,8 +797,19 @@ pub fn run(demo: bool) {
     }
 }
 
+fn key_down(vk: i32) -> bool {
+    (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
+}
+
 fn tab_down() -> bool {
-    (unsafe { GetAsyncKeyState(VK_TAB as i32) } as u16 & 0x8000) != 0
+    key_down(VK_TAB as i32)
+}
+
+/// Tecla virtual de la O (Ctrl+Mayús+O oculta o muestra los overlays).
+const VK_O: i32 = 0x4F;
+
+fn hotkey_down() -> bool {
+    key_down(VK_CONTROL as i32) && key_down(VK_SHIFT as i32) && key_down(VK_O)
 }
 
 impl Ticker {
@@ -771,7 +834,7 @@ impl Ticker {
     unsafe fn hide_all(&mut self) {
         show_skill(self.skill_hwnd, None, [0; 4], 0.0);
         show_cs(self.cs_hwnd, None, [0; 4]);
-        show_board(self.board_hwnd, None, [0; 4], (0.0, 0.0));
+        show_board(self.board_hwnd, None, None, [0; 4], (0.0, 0.0));
     }
 
     unsafe fn tick(&mut self) {
@@ -804,7 +867,25 @@ impl Ticker {
                 return;
             }
         };
+        if self.game.is_none() {
+            // Partida nueva: los overlays vuelven a verse.
+            self.hidden = false;
+        }
         let g = self.game.get_or_insert_with(GameState::new);
+        // Ctrl+Mayús+O: ocultar/mostrar todo (al pulsar, no mientras se mantiene).
+        let hotkey = hotkey_down();
+        if hotkey && !self.hotkey_was_down {
+            self.hidden = !self.hidden;
+            crate::log!("Overlays {} (Ctrl+Mayús+O)", if self.hidden { "ocultos" } else { "visibles" });
+        }
+        self.hotkey_was_down = hotkey;
+        if self.hidden {
+            // Sin capturas ni peticiones mientras están ocultos.
+            g.recheck_at = None;
+            self.tab_was_down = false;
+            self.hide_all();
+            return;
+        }
         let fixed_target = benchmark::tier_index(&self.cfg.cs_target).is_some();
         let own_tier = g.sync_lcu(self.cfg.cs_overlay && !fixed_target);
 
@@ -846,10 +927,16 @@ impl Ticker {
                     (None, Ok(_)) => crate::log!("Marcador (TAB): sin precios de objetos del cliente"),
                 }
             }
-            show_board(self.board_hwnd, b, area, g.offset);
+            // Diferencia entre equipos, solo si ya se ha localizado el marcador en pantalla.
+            let mine_order = g.ident.as_ref().map(|i| i.team == "ORDER");
+            let team = mine_order
+                .filter(|_| self.cfg.team_gold && g.templates.is_some())
+                .zip(b.as_ref())
+                .and_then(|(mine, b)| team_diff(b, mine));
+            show_board(self.board_hwnd, b, team, area, g.offset);
         } else if !tab {
             g.recheck_at = None;
-            show_board(self.board_hwnd, None, area, (0.0, 0.0));
+            show_board(self.board_hwnd, None, None, area, (0.0, 0.0));
         }
         self.tab_was_down = tab;
 
@@ -902,12 +989,14 @@ impl Ticker {
         let order: Vec<String> = "Q E W Q Q R Q E Q E R E E W W".split(' ').map(String::from).collect();
         show_skill(self.skill_hwnd, next_skill(&order, 6, [3, 1, 1, 0], Kit::Normal), area, hud_scale(&settings_files()));
         self.pulse();
-        show_cs(self.cs_hwnd, Some(CsView { per_min: 6.8, bench: Some((7.1, 5)) }), area);
+        let goal = cs_goal(12.4, 6.8, 7.1);
+        show_cs(self.cs_hwnd, Some(CsView { per_min: 6.8, bench: Some((7.1, 5)), goal }), area);
         let b: Board = [
             [Some(1250), Some(-300), Some(0), Some(2400), Some(-850)],
             [Some(-1250), Some(300), Some(0), Some(-2400), Some(850)],
         ];
-        show_board(self.board_hwnd, (tab_down() || self.n < 100).then_some(b), area, (0.0, 0.0));
+        let show = tab_down() || self.n < 100;
+        show_board(self.board_hwnd, show.then_some(b), show.then(|| team_diff(&b, true)).flatten(), area, (0.0, 0.0));
     }
 }
 
@@ -937,7 +1026,8 @@ fn read_cs(agent: &ureq::Agent, g: &mut GameState, cfg: &Config, own: Option<usi
     } else {
         None
     };
-    Some(CsView { per_min, bench })
+    let goal = bench.filter(|_| cfg.cs_goal).and_then(|(ref_cs, _)| cs_goal(minutes, per_min, ref_cs));
+    Some(CsView { per_min, bench, goal })
 }
 
 /// Rango de referencia del CS. Se recalcula si cambia el ajuste; en automático no se guarda
@@ -1381,7 +1471,8 @@ unsafe fn show_cs(hwnd: HWND, cs: Option<CsView>, area: [i32; 4]) {
         return;
     };
     let scale = scale_of(area);
-    let (w, h) = (sc(CS_W, scale), sc(CS_H, scale));
+    // Con objetivo de CS, una segunda línea más baja.
+    let (w, h) = (sc(CS_W, scale), sc(CS_H + if v.goal.is_some() { CS_GOAL_H } else { 0 }, scale));
     let x = area[0] + area[2] - w - sc(8, scale);
     // Debajo de la barra superior derecha del HUD (y del contador de FPS si está activo).
     let y = area[1] + sc(62, scale);
@@ -1391,13 +1482,17 @@ unsafe fn show_cs(hwnd: HWND, cs: Option<CsView>, area: [i32; 4]) {
 
 /// Capa del marcador: cubre el juego (transparente salvo las etiquetas) mientras se pulsa TAB.
 /// `offset`: cuánto se ha arrastrado el marcador desde el centro (1080 p).
-unsafe fn show_board(hwnd: HWND, b: Option<Board>, area: [i32; 4], offset: (f32, f32)) {
+/// `team`: diferencia de oro entre equipos, que se pinta centrada encima del marcador.
+unsafe fn show_board(hwnd: HWND, b: Option<Board>, team: Option<i64>, area: [i32; 4], offset: (f32, f32)) {
     let Some(b) = b else {
         hide(hwnd);
-        BOARD.with(|c| c.set((None, c.get().1, c.get().2)));
+        BOARD.with(|c| {
+            let (_, _, scale, offset) = c.get();
+            c.set((None, None, scale, offset))
+        });
         return;
     };
-    let state = (Some(b), scale_of(area), offset);
+    let state = (Some(b), team, scale_of(area), offset);
     let changed = BOARD.with(|c| c.replace(state) != state);
     place(hwnd, area, 0, changed);
 }
@@ -1525,11 +1620,23 @@ unsafe fn paint_cs(hdc: HDC) {
     }
     SelectObject(hdc, old);
     DeleteObject(f);
+    // "→15′ 98": CS del rango de referencia en el siguiente hito (azul si el ritmo actual llega).
+    if let Some(goal) = v.goal {
+        let f = font(s(15), true);
+        let old = SelectObject(hdc, f);
+        let line = |x: i32| RECT { left: x, top: s(CS_H) - s(6), right: s(CS_W), bottom: s(CS_H + CS_GOAL_H) - s(4) };
+        let head = format!("→{}′", goal.minute);
+        draw_text(hdc, &head, line(s(10)), DIM, 0);
+        let x = s(10) + text_width(hdc, &head) + s(6);
+        draw_text(hdc, &goal.target.to_string(), line(x), if goal.on_pace { BLUE } else { TEXT }, 0);
+        SelectObject(hdc, old);
+        DeleteObject(f);
+    }
 }
 
 /// Una etiqueta por jugador bajo su KDA: moneda + "+1.2k" (azul) o "−850" (rojo).
 unsafe fn paint_board(hdc: HDC) {
-    let (Some(b), scale, (ox, oy)) = BOARD.with(|c| c.get()) else { return };
+    let (Some(b), team, scale, (ox, oy)) = BOARD.with(|c| c.get()) else { return };
     let s = |v: i32| sc(v, scale);
     let mut full = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(WindowFromDC(hdc), &mut full);
@@ -1561,6 +1668,19 @@ unsafe fn paint_board(hdc: HDC) {
             let tr = RECT { left: left + s(5) + coin + s(4), ..r };
             draw_text(hdc, &format!("{sign}{}", kilo(d)), tr, color, 0);
         }
+    }
+    // Diferencia entre equipos: "Σ +1.2k", centrada encima del marcador.
+    if let Some(d) = team {
+        let x = cx + sf(BOARD_CENTER_X - TEAM_LABEL_W / 2.0, scale);
+        let top = cy + sf(BOARD_ROW0_Y + TEAM_LABEL_DY, scale);
+        let r = RECT { left: x, top, right: x + sf(TEAM_LABEL_W, scale), bottom: top + sf(LABEL_H, scale) };
+        FillRect(hdc, &r, bg);
+        let (sign, color) = match d {
+            d if d > 0 => ("+", BLUE),
+            d if d < 0 => ("−", RED),
+            _ => ("", TEXT),
+        };
+        draw_text(hdc, &format!("Σ {sign}{}", kilo(d)), r, color, DT_CENTER);
     }
     SelectObject(hdc, old_font);
     DeleteObject(f);
@@ -1636,6 +1756,48 @@ mod tests {
         ];
         assert_eq!(side_ids(&bots)[1], ["Annie", "Garen"]);
         assert_eq!(cs_target(&mut None, "auto", None), benchmark::target_tier("auto", None));
+    }
+
+    #[test]
+    fn cs_goal_milestones() {
+        // Minuto 12.4 con referencia 6.5 CS/min: hito 15, 97.5 → 98.
+        let g = cs_goal(12.4, 6.0, 6.5).unwrap();
+        assert_eq!((g.minute, g.target, g.on_pace), (15, 98, false));
+        // Ritmo igual o mejor que la referencia: llega.
+        assert!(cs_goal(12.4, 6.5, 6.5).unwrap().on_pace);
+        assert!(cs_goal(12.4, 7.2, 6.5).unwrap().on_pace);
+        // Estrictamente posterior: en el minuto 10 exacto, el siguiente es el 15.
+        assert_eq!(cs_goal(10.0, 5.0, 5.0).unwrap().minute, 15);
+        assert_eq!(cs_goal(1.0, 5.0, 5.0).unwrap().minute, 10);
+        assert_eq!(cs_goal(39.9, 5.0, 5.0).unwrap(), CsGoal { minute: 40, target: 200, on_pace: true });
+        // Pasado el último hito, nada.
+        assert_eq!(cs_goal(40.0, 5.0, 5.0), None);
+        assert_eq!(cs_goal(55.0, 5.0, 5.0), None);
+    }
+
+    #[test]
+    fn team_gold_from_my_side() {
+        let b: Board = [
+            [Some(1250), Some(-300), None, Some(2400), Some(-850)],
+            [Some(-1250), Some(300), None, Some(-2400), Some(850)],
+        ];
+        assert_eq!(team_diff(&b, true), Some(2500));
+        assert_eq!(team_diff(&b, false), Some(-2500));
+        // Sin ninguna pareja vista, sin etiqueta.
+        assert_eq!(team_diff(&[[None; 5]; 2], true), None);
+        // Desde la lista de jugadores: azul 600 + 1100, rojo 450 + 1100 (la jungla roja sin pareja).
+        let prices: HashMap<i64, i64> = [(1055, 450), (3006, 1100), (2003, 50)].into_iter().collect();
+        let players = vec![
+            json!({"team": "ORDER", "items": [{"itemID": 1055, "count": 1}, {"itemID": 2003, "count": 3}]}),
+            json!({"team": "ORDER", "items": [{"itemID": 3006, "count": 1}, {"itemID": 3006, "count": 1}]}),
+            json!({"team": "CHAOS", "items": [{"itemID": 1055, "count": 1}]}),
+            json!({"team": "CHAOS", "items": [{"itemID": 3006, "count": 1}]}),
+            json!({"team": "CHAOS", "items": [{"itemID": 3006, "count": 1}]}),
+        ];
+        let b = board(&players, &prices, &DEFAULT_ORDER);
+        assert_eq!(team_diff(&b, true), Some((600 + 2200) - (450 + 1100)));
+        assert_eq!(team_diff(&b, false), Some((450 + 1100) - (600 + 2200)));
+        assert_eq!(kilo(team_diff(&b, false).unwrap()), "1.2k");
     }
 
     #[test]
