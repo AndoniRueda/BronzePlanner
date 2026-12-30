@@ -8,6 +8,8 @@ const ENDPOINT: &str = "https://mcp-api.op.gg/mcp";
 /// Rangos adicionales de los que se sacan alternativas de objetos.
 const EXTRA_TIERS: [&str; 2] = ["platinum_plus", "diamond_plus"];
 const CLIENT_APP: &str = concat!("BronzePlanner/", env!("CARGO_PKG_VERSION"));
+/// Filtros de rango que acepta OP.GG para las builds ("" = su valor por defecto, Esmeralda+).
+pub const BUILD_TIERS: [&str; 6] = ["all", "gold_plus", "platinum_plus", "emerald_plus", "diamond_plus", "master_plus"];
 
 #[derive(Debug, Clone, Default)]
 pub struct Build {
@@ -111,18 +113,24 @@ impl OpGg {
         if v["result"]["isError"].as_bool() == Some(true) {
             return Err(format!("OP.GG error: {text}"));
         }
+        // Casi todas las herramientas responden en su formato de objetos; algunas, en JSON.
+        if text.trim_start().starts_with('{') {
+            return serde_json::from_str(text).map_err(|e| format!("OP.GG formato inesperado: {e}"));
+        }
         crate::pyobj::parse(text).map_err(|e| format!("OP.GG formato inesperado: {e}"))
     }
 
     /// `champion`: alias interno (p. ej. "MonkeyKing"); `position`: top|jungle|mid|adc|support;
     /// `mode`: ranked|aram|urf|nexus_blitz.
-    pub fn build(&self, champion: &str, position: &str, mode: &str) -> Result<Build, String> {
+    /// `tier`: rangos de los que salen los datos ("" = el de OP.GG por defecto, Esmeralda+; si no,
+    /// uno de `BUILD_TIERS`).
+    pub fn build(&self, champion: &str, position: &str, mode: &str, tier: &str) -> Result<Build, String> {
         // OP.GG solo da 3 objetos por lista; otro rango aporta alternativas distintas.
         // Se pide en paralelo para no añadir latencia; si falla, se ignora.
         let (main, extras) = std::thread::scope(|s| {
             let handles: Vec<_> =
                 EXTRA_TIERS.iter().map(|t| s.spawn(move || self.extra_items(champion, position, mode, t))).collect();
-            let main = self.main_build(champion, position, mode);
+            let main = self.main_build(champion, position, mode, tier);
             (main, handles.into_iter().filter_map(|h| h.join().ok().and_then(Result::ok)).collect::<Vec<_>>())
         });
         let mut b = main?;
@@ -152,10 +160,8 @@ impl OpGg {
         )
     }
 
-    fn main_build(&self, champion: &str, position: &str, mode: &str) -> Result<Build, String> {
-        let v = self.call_tool(
-            "lol_get_champion_analysis",
-            json!({
+    fn main_build(&self, champion: &str, position: &str, mode: &str, tier: &str) -> Result<Build, String> {
+        let mut args = json!({
                 "champion": champion.to_uppercase(),
                 "position": position,
                 "game_mode": mode,
@@ -175,8 +181,11 @@ impl OpGg {
                     "data.strong_counters[].{champion_id,my_win_rate,play}",
                     "data.weak_counters[].{champion_id,my_win_rate,play}",
                 ],
-            }),
-        )?;
+        });
+        if BUILD_TIERS.contains(&tier) {
+            args["tier"] = json!(tier);
+        }
+        let v = self.call_tool("lol_get_champion_analysis", args)?;
         let d = &v["data"];
         let r = &d["runes"];
         let avg = &d["summary"]["average_stats"];
@@ -226,6 +235,20 @@ impl OpGg {
 
     /// Tabla (nombre normalizado, posición, % de partidas en esa posición) para deducir
     /// la posición en partidas sin rol asignado.
+    /// Build y consejo de OP.GG para `champion` contra `opponent` en una línea (alias internos).
+    pub fn matchup(&self, champion: &str, opponent: &str, position: &str) -> Result<Matchup, String> {
+        let v = self.call_tool(
+            "lol_get_lane_matchup_guide",
+            json!({
+                "my_champion": champion.to_uppercase(),
+                "opponent_champion": opponent.to_uppercase(),
+                "position": position,
+            }),
+        )?;
+        parse_matchup(&v["data"])
+            .ok_or_else(|| crate::i18n::tf("OP.GG no tiene datos suficientes para {} {} ({})", &[&champion, &opponent, &position]))
+    }
+
     /// Tier list de una posición (top|jungle|mid|adc|support), en el orden de OP.GG.
     pub fn tier_list(&self, position: &str) -> Result<Vec<MetaChamp>, String> {
         let v = self.call_tool(
@@ -604,6 +627,60 @@ fn ints(v: &Value) -> Vec<i64> {
 }
 
 /// `[Opt([6333]), Opt([3026])]` -> `[6333, 3026]`
+/// Build contra un rival concreto (guía de enfrentamiento de OP.GG).
+#[derive(Debug, Clone, Default)]
+pub struct Matchup {
+    pub build: Build,
+    /// Consejo de OP.GG contra ese rival (suele venir en inglés).
+    pub tip: String,
+    /// Nombre del campeón con ventaja en la línea, según OP.GG (vacío si está igualada).
+    pub lane_advantage: String,
+}
+
+/// La opción más jugada de cada lista de la guía de enfrentamiento.
+fn parse_matchup(d: &Value) -> Option<Matchup> {
+    let first = |k: &str| d[k].as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null);
+    let r = first("runes");
+    let mut perks = ints(&r["primary_rune_ids"]);
+    perks.extend(ints(&r["secondary_rune_ids"]));
+    perks.extend(ints(&r["stat_mod_ids"]));
+    let core = first("core_items");
+    let core_play = core["play"].as_i64().unwrap_or(0);
+    let build = Build {
+        primary_style: r["primary_page_id"].as_i64().unwrap_or(0),
+        sub_style: r["secondary_page_id"].as_i64().unwrap_or(0),
+        perks,
+        starters: ints(&first("starter_items")["ids"]),
+        boots: ints(&first("boots")["ids"]),
+        core: ints(&core["ids"]),
+        spells: ints(&first("summoner_spells")["ids"]),
+        skill_order: first("skills")["order"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .unwrap_or_default(),
+        stats: BuildStats {
+            play: r["play"].as_i64().unwrap_or(0),
+            win_rate: match (r["win"].as_i64(), r["play"].as_i64()) {
+                (Some(w), Some(p)) if p > 0 => w as f64 / p as f64,
+                _ => 0.0,
+            },
+            core_play,
+            core_win_rate: if core_play > 0 { core["win"].as_i64().unwrap_or(0) as f64 / core_play as f64 } else { 0.0 },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    if build.perks.len() != 9 || build.primary_style == 0 || build.sub_style == 0 {
+        return None;
+    }
+    let advantage = d["lane_advantage_champion"].as_str().unwrap_or("").to_string();
+    Some(Matchup {
+        build,
+        tip: d["opponent_champion_tip"].as_str().unwrap_or("").to_string(),
+        lane_advantage: if d["recommended_play_style"] == "even" { String::new() } else { advantage },
+    })
+}
+
 /// Lista de enfrentamientos de OP.GG, con más partidas primero.
 fn counters(v: &Value) -> Vec<Counter> {
     let mut out: Vec<Counter> = v
@@ -633,6 +710,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_matchup_guide() {
+        let d = json!({
+            "runes": [{"primary_page_id": 8100, "secondary_page_id": 8200, "primary_rune_ids": [8112, 8139, 8140, 8106],
+                       "secondary_rune_ids": [8210, 8226], "stat_mod_ids": [5005, 5008, 5001], "play": 100, "win": 55}],
+            "starter_items": [{"ids": [1056, 2003, 2003]}],
+            "boots": [{"ids": [3020]}],
+            "core_items": [{"ids": [3118, 4645, 3157], "play": 50, "win": 30}],
+            "summoner_spells": [{"ids": [4, 14]}],
+            "skills": [{"order": ["Q", "W", "E"]}],
+            "opponent_champion_tip": "Dodge the shadow.",
+            "lane_advantage_champion": "Zed",
+            "recommended_play_style": "even"
+        });
+        let m = parse_matchup(&d).unwrap();
+        assert_eq!(m.build.perks.len(), 9);
+        assert_eq!(m.build.core, vec![3118, 4645, 3157]);
+        assert_eq!(m.build.spells, vec![4, 14]);
+        assert!((m.build.stats.win_rate - 0.55).abs() < 1e-9);
+        assert!((m.build.stats.core_win_rate - 0.6).abs() < 1e-9);
+        assert_eq!(m.tip, "Dodge the shadow.");
+        assert_eq!(m.lane_advantage, "", "igualada: sin ventaja");
+        assert!(parse_matchup(&json!({})).is_none());
+    }
+
+    #[test]
     fn iso_dates() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
         // 1970-01-02T00:00:00+00:00 = 86400
@@ -650,11 +752,16 @@ mod tests {
     fn live_opgg() {
         let o = OpGg::new().unwrap();
         for (c, p, m) in [("MonkeyKing", "top", "ranked"), ("KSante", "top", "ranked"), ("Annie", "mid", "aram")] {
-            let b = o.build(c, p, m).unwrap();
+            let b = o.build(c, p, m, "").unwrap();
             println!("{c} {p} {m}: {b:?}");
             assert_eq!(b.perks.len(), 9);
             assert!(!b.core.is_empty());
         }
+        let m = o.matchup("Ahri", "Zed", "mid").unwrap();
+        println!("Ahri vs Zed: {:?} tip={}", m.build.core, m.tip);
+        assert_eq!(m.build.perks.len(), 9);
+        let b = o.build("Ahri", "mid", "ranked", "diamond_plus").unwrap();
+        assert!(b.stats.play > 0);
         let meta = o.lane_meta().unwrap();
         let mundo = meta.iter().filter(|(n, _, _)| n == "drmundo").max_by(|a, b| a.2.total_cmp(&b.2));
         println!("lane meta: {} entradas, drmundo -> {mundo:?}", meta.len());

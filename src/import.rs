@@ -43,8 +43,9 @@ impl Store {
         })
     }
 
-    pub fn build(&mut self, alias: &str, pos: &str, mode: &str) -> Result<Build, String> {
-        let key = format!("{alias}|{pos}|{mode}");
+    /// `tier`: filtro de rango de `Config::build_tier` ("" = el de OP.GG por defecto).
+    pub fn build(&mut self, alias: &str, pos: &str, mode: &str, tier: &str) -> Result<Build, String> {
+        let key = format!("{alias}|{pos}|{mode}|{tier}");
         if let Some((t, b)) = self.builds.get(&key) {
             if t.elapsed() < CACHE_TTL {
                 return Ok(b.clone());
@@ -55,7 +56,7 @@ impl Store {
                 return Err(e.clone());
             }
         }
-        match self.opgg.build(alias, pos, mode) {
+        match self.opgg.build(alias, pos, mode, tier) {
             Ok(b) => {
                 self.failed.remove(&key);
                 self.builds.insert(key, (Instant::now(), b.clone()));
@@ -614,7 +615,7 @@ mod tests {
     fn live_blocks() {
         let o = OpGg::new().unwrap();
         for (c, p, sup) in [("TahmKench", "support", Some(3876)), ("MonkeyKing", "top", None)] {
-            let b = o.build(c, p, "ranked").unwrap();
+            let b = o.build(c, p, "ranked", "").unwrap();
             println!("{c} {p}: hechizos {:?}", b.spells);
             for (name, ids) in item_blocks(&b, sup) {
                 println!("  {name}: {ids:?}");

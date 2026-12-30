@@ -115,7 +115,7 @@ impl<'a> Session<'a> {
             // Precarga para que al bloquear la importación sea instantánea.
             if let Some(c) = self.gd.champs.get(&pick.hover).cloned() {
                 let pos = self.store.position(&c, &pick.assigned, mode);
-                let _ = self.store.build(&c.alias, &pos, mode);
+                let _ = self.store.build(&c.alias, &pos, mode, &Config::load().build_tier);
             }
         }
     }
@@ -139,7 +139,7 @@ impl<'a> Session<'a> {
         let want = Parts::from_cfg(&cfg).minus(self.done.1);
         let pos = self.store.position(&c, &pick.assigned, mode);
         let t0 = Instant::now();
-        let errors = match self.store.build(&c.alias, &pos, mode) {
+        let errors = match self.store.build(&c.alias, &pos, mode, &cfg.build_tier) {
             Ok(b) => {
                 crate::overlay::set_plan(&c.alias, b.skill_order.clone(), &pos);
                 let (done, errors) =
@@ -181,7 +181,7 @@ pub fn reimport() {
         let c = gd.champs.get(&pick.locked).cloned().ok_or("?")?;
         let mut store = Store::new()?;
         let pos = store.position(&c, &pick.assigned, mode);
-        let b = store.build(&c.alias, &pos, mode)?;
+        let b = store.build(&c.alias, &pos, mode, &Config::load().build_tier)?;
         crate::overlay::set_plan(&c.alias, b.skill_order.clone(), &pos);
         import::import(&lcu, &gd, &b, pick.locked, &pos, mode, &Config::load())?;
         log!("Reimportado desde la bandeja: {} {pos} ({mode})", c.name);

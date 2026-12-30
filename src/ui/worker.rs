@@ -445,7 +445,7 @@ impl Worker {
             return;
         }
         self.state().build_key = key;
-        let result = self.store.build(alias, pos, "ranked");
+        let result = self.store.build(alias, pos, "ranked", &Config::load().build_tier);
         let support_item =
             result.as_ref().ok().filter(|_| pos == "support").and_then(|b| self.gd.as_ref()?.support_item(b));
         let mut s = self.state();
@@ -531,7 +531,8 @@ impl Worker {
         if mode == "ranked" {
             self.game_role = crate::benchmark::role_index(&pos);
         }
-        let key = format!("{champ_id}|{pos}|{mode}");
+        let tier = Config::load().build_tier;
+        let key = format!("{champ_id}|{pos}|{mode}|{tier}");
         let support_items = self.gd.as_ref().map(|g| g.support_items.clone()).unwrap_or_default();
         let support_of = move |b: &Build, pos: &str| {
             if pos == "support" {
@@ -564,7 +565,7 @@ impl Worker {
         background(
             &self.shared,
             &self.ctx,
-            move || opgg.build(&alias, &pos, mode).map(|b| (support_of(&b, &pos), b)),
+            move || opgg.build(&alias, &pos, mode, &tier).map(|b| (support_of(&b, &pos), b)),
             move |s, r| {
                 if s.build_key != key {
                     return;

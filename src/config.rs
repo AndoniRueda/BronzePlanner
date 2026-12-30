@@ -30,12 +30,17 @@ pub struct Config {
     pub auto_update: bool,
     /// Aceptar sola la partida encontrada (desactivado por defecto).
     pub auto_accept: bool,
+    /// Rangos de los que salen las builds de OP.GG ("" = su valor por defecto, Esmeralda+; ver
+    /// `opgg::BUILD_TIERS`).
+    pub build_tier: String,
     /// Zoom de la ventana (Ctrl + / Ctrl -), 1.0 = normal.
     pub ui_zoom: f32,
     /// Con TAB: diferencia de oro total entre equipos (mismas reglas que la de cada jugador).
     pub team_gold: bool,
     /// En el overlay de CS: CS objetivo en el próximo hito (10, 15, 20... min) según el rango.
     pub cs_goal: bool,
+    /// En partida: icono del siguiente objeto del núcleo de la build importada que aún no tienes.
+    pub next_item: bool,
     /// Idioma de la interfaz: "auto" (el de Windows) o un código de `i18n::Lang` ("en", "fr"...).
     pub language: String,
     /// Última región conocida (EUW, NA...), para buscar perfiles con el cliente cerrado.
@@ -61,9 +66,11 @@ impl Default for Config {
             cs_refresh_days: 7,
             auto_update: true,
             auto_accept: false,
+            build_tier: String::new(),
             ui_zoom: 1.0,
             team_gold: true,
             cs_goal: true,
+            next_item: true,
             language: "auto".into(),
             region: "EUW".into(),
             own_riot_id: String::new(),

@@ -135,7 +135,7 @@ fn ensure_plan(id: &Identity) {
             _ if mode == "ranked" => store.main_position(&alias, &name),
             _ => "mid".to_string(),
         };
-        match store.build(&alias, &pos, mode) {
+        match store.build(&alias, &pos, mode, &crate::config::Config::load().build_tier) {
             Ok(b) => set_plan(&alias, b.skill_order, &pos),
             Err(e) => crate::log!("No se pudo obtener el orden de habilidades: {e}"),
         }
