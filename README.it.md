@@ -95,6 +95,7 @@ Sono misure di una sola macchina e indicative. U.GG offre più funzioni (overlay
 1. Scarica `bronzeplanner.exe` dall'[ultima release](https://github.com/AndoniRueda/BronzePlanner/releases/latest).
 2. **Fai doppio clic.** La prima volta si installa da solo e apre la finestra:
    - viene copiato in `%LOCALAPPDATA%\bronzePlanner`;
+   - viene aggiunto al menu Start, così lo trovi cercando "Bronze Planner" in Windows;
    - viene aggiunto all'avvio di Windows, solo per il tuo utente e senza permessi di amministratore;
    - resta in esecuzione con un'icona nella barra delle applicazioni.
 

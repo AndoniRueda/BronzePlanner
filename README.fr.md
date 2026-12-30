@@ -95,6 +95,7 @@ Ce sont des mesures faites sur une seule machine, à titre indicatif. U.GG offre
 1. Télécharge `bronzeplanner.exe` depuis la [dernière release](https://github.com/AndoniRueda/BronzePlanner/releases/latest).
 2. **Double-clique dessus.** La première fois, il s'installe tout seul et ouvre la fenêtre :
    - il se copie dans `%LOCALAPPDATA%\bronzePlanner` ;
+   - il s'ajoute au menu Démarrer : tu le trouves en cherchant « Bronze Planner » dans Windows ;
    - il s'ajoute au démarrage de Windows, uniquement pour ton utilisateur et sans droits d'administrateur ;
    - il reste actif avec une icône dans la zone de notification.
 

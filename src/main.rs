@@ -17,6 +17,7 @@ mod log;
 mod opgg;
 mod overlay;
 mod pyobj;
+mod shortcut;
 mod ui;
 mod update;
 mod win;
@@ -120,6 +121,10 @@ fn run() {
 fn daemon() {
     log::init();
     log!("Bronze Planner {} iniciado", env!("CARGO_PKG_VERSION"));
+    // También para las copias que se actualizaron solas desde versiones sin acceso directo.
+    if autostart::is_installed_copy() {
+        shortcut::ensure(&autostart::installed_exe());
+    }
     std::thread::spawn(client_loop);
     std::thread::spawn(|| overlay::run(false));
     // Tabla de CS por rango: se comprueba al arrancar y cada 6 h si toca actualizarla.

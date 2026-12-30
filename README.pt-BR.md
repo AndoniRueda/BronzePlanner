@@ -95,6 +95,7 @@ São medições de um único equipamento e servem apenas como referência. O U.G
 1. Baixe o `bronzeplanner.exe` da [última release](https://github.com/AndoniRueda/BronzePlanner/releases/latest).
 2. **Dê um clique duplo.** Na primeira vez ele se instala sozinho e abre a janela:
    - é copiado para `%LOCALAPPDATA%\bronzePlanner`;
+   - é adicionado ao menu Iniciar, então você o encontra pesquisando "Bronze Planner" no Windows;
    - é adicionado à inicialização do Windows, só para o seu usuário e sem permissões de administrador;
    - fica em execução com um ícone na bandeja.
 

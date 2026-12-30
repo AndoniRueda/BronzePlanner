@@ -95,6 +95,7 @@
 1. 从[最新 release](https://github.com/AndoniRueda/BronzePlanner/releases/latest) 下载 `bronzeplanner.exe`。
 2. **双击运行。** 第一次运行时会自动安装并打开窗口：
    - 复制到 `%LOCALAPPDATA%\bronzePlanner`；
+   - 添加到"开始"菜单，在 Windows 中搜索"Bronze Planner"即可找到；
    - 添加到 Windows 开机启动，仅对当前用户生效，不需要管理员权限；
    - 在系统托盘显示图标并保持运行。
 

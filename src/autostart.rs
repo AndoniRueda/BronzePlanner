@@ -51,6 +51,7 @@ pub fn install() -> Result<(), String> {
     }
     let (run, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY).map_err(|e| e.to_string())?;
     run.set_value(VALUE, &format!("\"{}\"", dst.display())).map_err(|e| e.to_string())?;
+    crate::shortcut::ensure(&dst);
     Command::new(&dst)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -68,7 +69,8 @@ pub fn uninstall() -> Result<(), String> {
     if let Ok(run) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_SET_VALUE) {
         let _ = run.delete_value(VALUE);
     }
-    println!("Quitado del inicio de Windows y detenido.");
+    crate::shortcut::remove();
+    println!("Quitado del inicio de Windows y del menú Inicio, y detenido.");
     println!("Puedes borrar la carpeta {} si quieres eliminarlo del todo.", data_dir().display());
     Ok(())
 }

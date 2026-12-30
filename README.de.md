@@ -95,6 +95,7 @@ Das sind Messwerte von nur einem Rechner und dienen als Anhaltspunkt. U.GG biete
 1. Lade `bronzeplanner.exe` vom [neuesten Release](https://github.com/AndoniRueda/BronzePlanner/releases/latest) herunter.
 2. **Doppelklicke darauf.** Beim ersten Mal installiert es sich selbst und öffnet das Fenster:
    - es kopiert sich nach `%LOCALAPPDATA%\bronzePlanner`;
+   - es trägt sich ins Startmenü ein, sodass du es über die Windows-Suche nach „Bronze Planner“ findest;
    - es wird zum Windows-Autostart hinzugefügt, nur für deinen Benutzer und ohne Administratorrechte;
    - es läuft weiter mit einem Symbol im Infobereich.
 

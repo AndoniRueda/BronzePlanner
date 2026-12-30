@@ -1,6 +1,6 @@
 [package]
 name = "bronzeplanner"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 authors = ["Andoni Rueda"]
 description = "Importa runas y objetos de OP.GG al cliente de League of Legends"
@@ -35,6 +35,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Globalization",
+    "Win32_UI_Shell_Common",
 ] }
 
 [dev-dependencies]

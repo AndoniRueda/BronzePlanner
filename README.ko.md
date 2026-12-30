@@ -95,6 +95,7 @@
 1. [최신 릴리스](https://github.com/AndoniRueda/BronzePlanner/releases/latest)에서 `bronzeplanner.exe`를 내려받습니다.
 2. **더블 클릭합니다.** 처음 실행하면 스스로 설치되고 창이 열립니다.
    - `%LOCALAPPDATA%\bronzePlanner`로 복사됩니다.
+   - 시작 메뉴에 추가되므로 Windows 검색에서 "Bronze Planner"로 찾을 수 있습니다.
    - 관리자 권한 없이 현재 사용자에 한해 Windows 시작 프로그램에 추가됩니다.
    - 트레이 아이콘과 함께 계속 실행됩니다.
 
